@@ -288,7 +288,8 @@ Server bootstrap (one-time):
 
 3. Copy `deploy/.env.production.example` to `deploy/.env.production`.
 4. Fill in secrets (`OPENAI_API_KEY`, DB password, registry credentials) and set `SENTINEL_DOMAIN`.
-   Also set `AUTHENTICATION_JWT_SIGNING_KEY` to a long random secret.
+   Also set `AUTHENTICATION_JWT_SIGNING_KEY` to a long random secret. Set `TELEGRAM_BOT_TOKEN`
+   to the shared Telegram bot token to enable messaging ingestion in `worker-ingest`.
 5. Run:
 
    ```bash
@@ -365,4 +366,3 @@ GitHub Actions deploys differently:
 - **Hangfire Dashboard**: `https://localhost:5001/hangfire` (Job monitoring)
 - **Health Checks**: `https://localhost:5001/health`
 - **Seq (Logs)**: `http://localhost:5341` (Local logging UI)
-

@@ -68,6 +68,7 @@ services:
       OpenAI__EmbeddingDimensions: ${OPENAI_EMBEDDING_DIMENSIONS:-}
       OpenAI__EmbeddingsUrl: ${OPENAI_EMBEDDINGS_URL:-https://api.openai.com/v1/embeddings}
       OpenAI__ChatCompletionsUrl: ${OPENAI_CHAT_COMPLETIONS_URL:-https://api.openai.com/v1/chat/completions}
+      Telegram__BotToken: "${TELEGRAM_BOT_TOKEN:-}"
       Hangfire__Queues__0: default
     depends_on:
       postgres:

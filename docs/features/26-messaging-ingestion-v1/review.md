@@ -48,6 +48,8 @@ This review covers the two implementation commits above the feature specificatio
 
 ### F3 — High — Production configuration disables polling and may expose the bot token
 
+**Status:** Resolved in the F3 repair commit. Production passes the token only to the ingest worker, option ranges are validated at startup, and the token-bearing Telegram client has framework request logging removed.
+
 - **Evidence:** [Production compose configuration](../../../deploy/docker-compose.prod.yml) does not pass a Telegram bot token to `worker-ingest`, so the hosted service exits immediately in production.
 - **Evidence:** [Telegram polling](../../../backend/src/SentinelKnowledgebase.Application/Services/Telegram/TelegramIntegrationService.cs) creates the default logged `HttpClient` and places the secret bot token in the request path. Default HTTP client logging can therefore record the credential.
 - **Evidence:** Poll timeout, limit, cadence, link-code TTL, and capture-length options are accepted without startup validation.
@@ -95,7 +97,7 @@ This review covers the two implementation commits above the feature specificatio
 
 - [x] **F1:** Restore worker and Telegram integration-test compilation.
 - [x] **F2:** Add deterministic, deployable Telegram persistence migrations.
-- [ ] **F3:** Harden and wire Telegram production configuration without logging the bot token.
+- [x] **F3:** Harden and wire Telegram production configuration without logging the bot token.
 - [ ] **F4:** Make per-update ingestion, cursor advancement, and capture enqueue idempotent and restart-safe.
 - [ ] **F5:** Enforce active binding ownership, single-use linking, and unlink invalidation.
 - [ ] **F6:** Normalize Telegram text, URLs, timestamps, and display metadata to the capture contract.

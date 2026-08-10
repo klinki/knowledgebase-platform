@@ -24,6 +24,8 @@ public static class DependencyInjection
         services.AddSingleton<IMonitoringService, MonitoringService>();
         services.AddScoped<IContentProcessor, ContentProcessor>();
         services.AddHttpClient<IAssistantChatService, AssistantChatService>();
+        services.AddHttpClient(TelegramIntegrationOptions.HttpClientName)
+            .RemoveAllLoggers();
         services.AddScoped<ITelegramIntegrationService, TelegramIntegrationService>();
         
         services.AddValidatorsFromAssemblyContaining<CaptureRequestValidator>();

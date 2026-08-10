@@ -129,8 +129,8 @@ public sealed class TelegramIntegrationService : ITelegramIntegrationService
         }
 
         var endpoint = $"https://api.telegram.org/bot{_options.BotToken}/getUpdates?offset={state.LastProcessedUpdateId + 1}&timeout={_options.PollTimeoutSeconds}&limit={_options.PollLimit}";
-        var httpClient = _httpClientFactory.CreateClient();
-        var response = await httpClient.GetAsync(endpoint, cancellationToken);
+        var httpClient = _httpClientFactory.CreateClient(TelegramIntegrationOptions.HttpClientName);
+        using var response = await httpClient.GetAsync(endpoint, cancellationToken);
         response.EnsureSuccessStatusCode();
 
         await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);

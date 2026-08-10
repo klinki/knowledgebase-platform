@@ -84,7 +84,15 @@ builder.Services
 
 builder.Services.AddApplication();
 builder.Services.AddInfrastructure(builder.Configuration);
-builder.Services.Configure<TelegramIntegrationOptions>(builder.Configuration.GetSection(TelegramIntegrationOptions.SectionName));
+builder.Services
+    .AddOptions<TelegramIntegrationOptions>()
+    .Bind(builder.Configuration.GetSection(TelegramIntegrationOptions.SectionName))
+    .Validate(options => options.PollTimeoutSeconds is >= 0 and <= 50, "Telegram poll timeout must be between 0 and 50 seconds.")
+    .Validate(options => options.PollLimit is >= 1 and <= 100, "Telegram poll limit must be between 1 and 100.")
+    .Validate(options => options.PollCadenceSeconds is >= 1 and <= 3600, "Telegram poll cadence must be between 1 and 3600 seconds.")
+    .Validate(options => options.LinkCodeTtlMinutes is >= 1 and <= 1440, "Telegram link-code TTL must be between 1 and 1440 minutes.")
+    .Validate(options => options.MaxRawContentLength is >= 1 and <= 10000, "Telegram capture length must be between 1 and 10000 characters.")
+    .ValidateOnStart();
 var hangfireRetryAttempts = builder.Configuration.GetValue<int?>("Hangfire:RetryAttempts") ?? 10;
 var hangfireRetryDelays = builder.Configuration.GetSection("Hangfire:RetryDelaysInSeconds").Get<int[]>();
 var retryFilter = new AutomaticRetryAttribute
