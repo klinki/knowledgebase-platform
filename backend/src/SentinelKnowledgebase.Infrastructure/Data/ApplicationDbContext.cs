@@ -285,13 +285,6 @@ public class ApplicationDbContext : IdentityDbContext<ApplicationUser, IdentityR
             entity.Property(e => e.Id).ValueGeneratedNever();
             entity.Property(e => e.LastProcessedUpdateId).HasDefaultValue(0L);
             entity.Property(e => e.UpdatedAt).HasDefaultValueSql("CURRENT_TIMESTAMP");
-
-            entity.HasData(new TelegramIngestionState
-            {
-                Id = TelegramIngestionState.SingletonId,
-                LastProcessedUpdateId = 0L,
-                UpdatedAt = DateTimeOffset.UtcNow
-            });
         });
 
         modelBuilder.Entity<AssistantChatSession>(entity =>

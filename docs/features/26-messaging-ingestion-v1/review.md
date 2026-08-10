@@ -39,6 +39,8 @@ This review covers the two implementation commits above the feature specificatio
 
 ### F2 — High — Production migrations cannot create the Telegram schema
 
+**Status:** Resolved in the F2 repair commit. A deterministic migration creates the Telegram link, code, and cursor tables, and the EF model has no pending changes.
+
 - **Evidence:** [Application database model](../../../backend/src/SentinelKnowledgebase.Infrastructure/Data/ApplicationDbContext.cs) registers three Telegram entities, but the implementation range contains no migration or model-snapshot update under [backend migrations](../../../backend/src/SentinelKnowledgebase.Migrations/Migrations/).
 - **Evidence:** The cursor seed uses `DateTimeOffset.UtcNow` in `OnModelCreating`, which would make generated seed data change whenever the model is scaffolded.
 - **Impact:** The production migrator completes without creating the Telegram tables, after which every linking or polling database query fails at runtime.
@@ -92,7 +94,7 @@ This review covers the two implementation commits above the feature specificatio
 ## Repair Checklist
 
 - [x] **F1:** Restore worker and Telegram integration-test compilation.
-- [ ] **F2:** Add deterministic, deployable Telegram persistence migrations.
+- [x] **F2:** Add deterministic, deployable Telegram persistence migrations.
 - [ ] **F3:** Harden and wire Telegram production configuration without logging the bot token.
 - [ ] **F4:** Make per-update ingestion, cursor advancement, and capture enqueue idempotent and restart-safe.
 - [ ] **F5:** Enforce active binding ownership, single-use linking, and unlink invalidation.
