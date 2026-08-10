@@ -4,6 +4,7 @@ using Serilog;
 using SentinelKnowledgebase.Application;
 using SentinelKnowledgebase.Application.Hangfire;
 using SentinelKnowledgebase.Application.Services.Interfaces;
+using SentinelKnowledgebase.Application.Services.Telegram;
 using SentinelKnowledgebase.Infrastructure;
 using SentinelKnowledgebase.Worker;
 

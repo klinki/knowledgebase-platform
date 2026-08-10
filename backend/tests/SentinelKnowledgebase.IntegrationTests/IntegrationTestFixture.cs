@@ -184,7 +184,7 @@ public class IntegrationTestFixture : IAsyncLifetime
         return _factory.Services.CreateScope();
     }
 
-    public FakeTelegramApiHttpClientFactory GetFakeTelegramApi()
+    internal FakeTelegramApiHttpClientFactory GetFakeTelegramApi()
     {
         return _factory.Services.GetRequiredService<FakeTelegramApiHttpClientFactory>();
     }

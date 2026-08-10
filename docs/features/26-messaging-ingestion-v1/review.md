@@ -30,6 +30,8 @@ This review covers the two implementation commits above the feature specificatio
 
 ### F1 — High — The branch does not build or compile its Telegram integration tests
 
+**Status:** Resolved in the F1 repair commit. The worker and Telegram integration test project now compile.
+
 - **Evidence:** [Worker startup](../../../backend/src/SentinelKnowledgebase.Worker/Program.cs) references `TelegramIntegrationOptions` without importing its namespace. `dotnet build` fails at line 21 with `CS0246` and `CS0103`.
 - **Evidence:** [Integration test fixture](../../../backend/tests/SentinelKnowledgebase.IntegrationTests/IntegrationTestFixture.cs) exposes a public method returning the internal `FakeTelegramApiHttpClientFactory`. The Telegram test project fails with `CS0050`.
 - **Impact:** The worker cannot be shipped, and the added backend tests cannot run in CI.
@@ -89,7 +91,7 @@ This review covers the two implementation commits above the feature specificatio
 
 ## Repair Checklist
 
-- [ ] **F1:** Restore worker and Telegram integration-test compilation.
+- [x] **F1:** Restore worker and Telegram integration-test compilation.
 - [ ] **F2:** Add deterministic, deployable Telegram persistence migrations.
 - [ ] **F3:** Harden and wire Telegram production configuration without logging the bot token.
 - [ ] **F4:** Make per-update ingestion, cursor advancement, and capture enqueue idempotent and restart-safe.
