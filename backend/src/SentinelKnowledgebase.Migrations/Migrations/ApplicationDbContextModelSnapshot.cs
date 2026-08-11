@@ -753,9 +753,15 @@ namespace SentinelKnowledgebase.Migrations.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("OwnerUserId", "UnlinkedAt");
+                    b.HasIndex("OwnerUserId")
+                        .IsUnique()
+                        .HasDatabaseName("IX_TelegramChatLinks_ActiveOwner")
+                        .HasFilter("\"UnlinkedAt\" IS NULL");
 
-                    b.HasIndex("TelegramChatId", "UnlinkedAt");
+                    b.HasIndex("TelegramChatId")
+                        .IsUnique()
+                        .HasDatabaseName("IX_TelegramChatLinks_ActiveChat")
+                        .HasFilter("\"UnlinkedAt\" IS NULL");
 
                     b.ToTable("TelegramChatLinks");
                 });
@@ -853,6 +859,11 @@ namespace SentinelKnowledgebase.Migrations.Migrations
 
                     b.HasIndex("Code")
                         .IsUnique();
+
+                    b.HasIndex("OwnerUserId")
+                        .IsUnique()
+                        .HasDatabaseName("IX_TelegramLinkCodes_ActiveOwner")
+                        .HasFilter("\"ConsumedAt\" IS NULL");
 
                     b.HasIndex("OwnerUserId", "ExpiresAt");
 

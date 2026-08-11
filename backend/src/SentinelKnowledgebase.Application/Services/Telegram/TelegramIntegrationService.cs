@@ -74,42 +74,69 @@ public sealed class TelegramIntegrationService : ITelegramIntegrationService
 
     public async Task<TelegramLinkCodeResponseDto> IssueLinkCodeAsync(Guid ownerUserId)
     {
+        await using var transaction = await _dbContext.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted);
+        await LockOwnerAsync(ownerUserId, CancellationToken.None);
+
+        var now = DateTimeOffset.UtcNow;
         var activeCode = await _dbContext.TelegramLinkCodes
-            .Where(item => item.OwnerUserId == ownerUserId && item.ConsumedAt == null && item.ExpiresAt > DateTimeOffset.UtcNow)
+            .Where(item => item.OwnerUserId == ownerUserId && item.ConsumedAt == null && item.ExpiresAt > now)
             .OrderByDescending(item => item.CreatedAt)
             .FirstOrDefaultAsync();
         if (activeCode != null)
         {
+            await transaction.CommitAsync();
             return new TelegramLinkCodeResponseDto { Code = activeCode.Code, ExpiresAt = activeCode.ExpiresAt };
         }
 
+        var expiredCodes = await _dbContext.TelegramLinkCodes
+            .Where(item => item.OwnerUserId == ownerUserId && item.ConsumedAt == null)
+            .ToListAsync();
+        foreach (var expiredCode in expiredCodes)
+        {
+            expiredCode.ConsumedAt = now;
+        }
+
         var code = $"SNT-{Guid.NewGuid():N}"[..12].ToUpperInvariant();
-        var expiresAt = DateTimeOffset.UtcNow.AddMinutes(_options.LinkCodeTtlMinutes);
+        var expiresAt = now.AddMinutes(_options.LinkCodeTtlMinutes);
         _dbContext.TelegramLinkCodes.Add(new TelegramLinkCode
         {
             Id = Guid.NewGuid(),
             OwnerUserId = ownerUserId,
             Code = code,
-            CreatedAt = DateTimeOffset.UtcNow,
+            CreatedAt = now,
             ExpiresAt = expiresAt
         });
         await _dbContext.SaveChangesAsync();
+        await transaction.CommitAsync();
 
         return new TelegramLinkCodeResponseDto { Code = code, ExpiresAt = expiresAt };
     }
 
     public async Task UnlinkAsync(Guid ownerUserId)
     {
+        await using var transaction = await _dbContext.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted);
+        await LockOwnerAsync(ownerUserId, CancellationToken.None);
+
+        var now = DateTimeOffset.UtcNow;
         var activeLinks = await _dbContext.TelegramChatLinks
             .Where(item => item.OwnerUserId == ownerUserId && item.UnlinkedAt == null)
+            .ToListAsync();
+        var pendingCodes = await _dbContext.TelegramLinkCodes
+            .Where(item => item.OwnerUserId == ownerUserId && item.ConsumedAt == null)
             .ToListAsync();
 
         foreach (var link in activeLinks)
         {
-            link.UnlinkedAt = DateTimeOffset.UtcNow;
+            link.UnlinkedAt = now;
+        }
+
+        foreach (var pendingCode in pendingCodes)
+        {
+            pendingCode.ConsumedAt = now;
         }
 
         await _dbContext.SaveChangesAsync();
+        await transaction.CommitAsync();
     }
 
     public async Task PollAndIngestAsync(CancellationToken cancellationToken)
@@ -307,22 +334,37 @@ public sealed class TelegramIntegrationService : ITelegramIntegrationService
         CancellationToken cancellationToken)
     {
         var code = incomingText.Trim().ToUpperInvariant();
+        var candidate = await _dbContext.TelegramLinkCodes
+            .AsNoTracking()
+            .Where(item => item.Code == code && item.ConsumedAt == null && item.ExpiresAt > DateTimeOffset.UtcNow)
+            .Select(item => new { item.OwnerUserId })
+            .SingleOrDefaultAsync(cancellationToken);
+        if (candidate == null)
+        {
+            return false;
+        }
+
+        await LockOwnerAsync(candidate.OwnerUserId, cancellationToken);
+
         var linkCode = await _dbContext.TelegramLinkCodes
             .Where(item => item.Code == code && item.ConsumedAt == null && item.ExpiresAt > DateTimeOffset.UtcNow)
-            .OrderByDescending(item => item.CreatedAt)
-            .FirstOrDefaultAsync(cancellationToken);
+            .SingleOrDefaultAsync(cancellationToken);
         if (linkCode == null)
         {
             return false;
         }
 
+        var now = DateTimeOffset.UtcNow;
         var existingLinks = await _dbContext.TelegramChatLinks
-            .Where(item => item.OwnerUserId == linkCode.OwnerUserId && item.UnlinkedAt == null)
+            .Where(item => item.UnlinkedAt == null
+                && (item.OwnerUserId == linkCode.OwnerUserId || item.TelegramChatId == chatId))
             .ToListAsync(cancellationToken);
         foreach (var existingLink in existingLinks)
         {
-            existingLink.UnlinkedAt = DateTimeOffset.UtcNow;
+            existingLink.UnlinkedAt = now;
         }
+
+        await _dbContext.SaveChangesAsync(cancellationToken);
 
         var chatTitle = chat.TryGetProperty("username", out var username)
             ? username.GetString()
@@ -339,13 +381,26 @@ public sealed class TelegramIntegrationService : ITelegramIntegrationService
             TelegramUserId = telegramUserId,
             ChatDisplayName = chatTitle,
             SenderDisplayName = sender,
-            LinkedAt = DateTimeOffset.UtcNow
+            LinkedAt = now
         });
 
-        linkCode.ConsumedAt = DateTimeOffset.UtcNow;
+        linkCode.ConsumedAt = now;
         await _dbContext.SaveChangesAsync(cancellationToken);
         _logger.LogInformation("Linked telegram chat {ChatId} to user {OwnerUserId}", chatId, linkCode.OwnerUserId);
 
         return true;
+    }
+
+    private async Task LockOwnerAsync(Guid ownerUserId, CancellationToken cancellationToken)
+    {
+        await _dbContext.Users
+            .FromSqlInterpolated($$"""
+                SELECT *
+                FROM "AspNetUsers"
+                WHERE "Id" = {{ownerUserId}}
+                FOR UPDATE
+                """)
+            .AsNoTracking()
+            .SingleAsync(cancellationToken);
     }
 }

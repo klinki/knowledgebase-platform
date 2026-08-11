@@ -67,6 +67,8 @@ This review covers the two implementation commits above the feature specificatio
 
 ### F5 — High — Active chat ownership and unlink semantics violate isolation requirements
 
+**Status:** Resolved in the F5 repair commit. Partial unique indexes enforce one active owner, chat, and link code; owner-row locking serializes link-code lifecycle changes; relinking transfers chat ownership; and unlink consumes every pending code.
+
 - **Evidence:** [Link-code consumption](../../../backend/src/SentinelKnowledgebase.Application/Services/Telegram/TelegramIntegrationService.cs) unlinks active chats only for the new owner. It does not unlink an existing owner of the same Telegram chat.
 - **Evidence:** [Telegram chat indexes](../../../backend/src/SentinelKnowledgebase.Infrastructure/Data/ApplicationDbContext.cs) are non-unique, so concurrent requests can leave multiple active chats for one Sentinel user or one chat active for multiple users.
 - **Evidence:** Unlinking a user leaves their unconsumed link codes valid, allowing a later bot message to relink the account after the user chose to disconnect it.
@@ -101,7 +103,7 @@ This review covers the two implementation commits above the feature specificatio
 - [x] **F2:** Add deterministic, deployable Telegram persistence migrations.
 - [x] **F3:** Harden and wire Telegram production configuration without logging the bot token.
 - [x] **F4:** Make per-update ingestion, cursor advancement, and capture enqueue idempotent and restart-safe.
-- [ ] **F5:** Enforce active binding ownership, single-use linking, and unlink invalidation.
+- [x] **F5:** Enforce active binding ownership, single-use linking, and unlink invalidation.
 - [ ] **F6:** Normalize Telegram text, URLs, timestamps, and display metadata to the capture contract.
 - [ ] **F7:** Implement and test an explicit frontend link-code expiry state.
 - [ ] **F8:** Complete the feature-spec backend, worker, and frontend regression coverage.

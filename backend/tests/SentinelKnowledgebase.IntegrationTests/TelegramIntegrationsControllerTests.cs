@@ -54,6 +54,29 @@ public class TelegramIntegrationsControllerTests
     }
 
     [Fact]
+    public async Task LinkCodeEndpoint_ConcurrentRequests_ReturnsSingleActiveCode()
+    {
+        var member = await _fixture.CreateMemberClientAsync();
+        using var client = member.Client;
+        var memberUserId = await _fixture.GetUserIdByEmailAsync(member.Email);
+
+        var responses = await Task.WhenAll(
+            client.PostAsync("/api/v1/integrations/telegram/link-code", null),
+            client.PostAsync("/api/v1/integrations/telegram/link-code", null));
+
+        responses.Should().OnlyContain(response => response.StatusCode == HttpStatusCode.OK);
+        var issuedCodes = await Task.WhenAll(
+            responses.Select(response => response.Content.ReadFromJsonAsync<TelegramLinkCodeResponseDto>()));
+        issuedCodes.Should().OnlyContain(code => code != null);
+        issuedCodes.Select(code => code!.Code).Distinct().Should().ContainSingle();
+
+        using var scope = _fixture.CreateScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        (await dbContext.TelegramLinkCodes.CountAsync(
+            item => item.OwnerUserId == memberUserId && item.ConsumedAt == null)).Should().Be(1);
+    }
+
+    [Fact]
     public async Task Polling_ShouldConsumeLinkCode_AndCreateCaptureForLinkedChat()
     {
         var fakeTelegramApi = _fixture.GetFakeTelegramApi();
@@ -249,9 +272,18 @@ public class TelegramIntegrationsControllerTests
     [Fact]
     public async Task UnlinkEndpoint_ShouldDeactivateActiveLink()
     {
+        var fakeTelegramApi = _fixture.GetFakeTelegramApi();
+        fakeTelegramApi.Reset();
+
         var member = await _fixture.CreateMemberClientAsync();
         using var client = member.Client;
         var memberUserId = await _fixture.GetUserIdByEmailAsync(member.Email);
+        var updateId = _fixture.ReserveTelegramUpdateIds(1);
+
+        var codeResponse = await client.PostAsync("/api/v1/integrations/telegram/link-code", null);
+        codeResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+        var issuedCode = await codeResponse.Content.ReadFromJsonAsync<TelegramLinkCodeResponseDto>();
+        issuedCode.Should().NotBeNull();
 
         await _fixture.ExecuteDbContextAsync(dbContext =>
         {
@@ -272,12 +304,71 @@ public class TelegramIntegrationsControllerTests
         var unlinkResponse = await client.DeleteAsync("/api/v1/integrations/telegram/link");
         unlinkResponse.StatusCode.Should().Be(HttpStatusCode.NoContent);
 
+        fakeTelegramApi.EnqueueGetUpdatesResponse(CreateMessageUpdate(
+            updateId,
+            messageId: 41,
+            chatId: 700100,
+            userId: 800100,
+            text: issuedCode!.Code));
+
+        using (var pollScope = _fixture.CreateScope())
+        {
+            var service = pollScope.ServiceProvider.GetRequiredService<ITelegramIntegrationService>();
+            await service.PollAndIngestAsync(CancellationToken.None);
+        }
+
         using var scope = _fixture.CreateScope();
         var dbContext = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
         var activeLink = await dbContext.TelegramChatLinks
             .Where(item => item.OwnerUserId == memberUserId && item.UnlinkedAt == null)
             .SingleOrDefaultAsync();
         activeLink.Should().BeNull();
+        (await dbContext.TelegramLinkCodes.CountAsync(
+            item => item.OwnerUserId == memberUserId && item.ConsumedAt == null)).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Polling_LinkCodeForAnotherOwner_TransfersActiveChatOwnership()
+    {
+        var fakeTelegramApi = _fixture.GetFakeTelegramApi();
+        fakeTelegramApi.Reset();
+
+        var firstMember = await _fixture.CreateMemberClientAsync();
+        using var firstClient = firstMember.Client;
+        var firstUserId = await _fixture.GetUserIdByEmailAsync(firstMember.Email);
+        var secondMember = await _fixture.CreateMemberClientAsync();
+        using var secondClient = secondMember.Client;
+        var secondUserId = await _fixture.GetUserIdByEmailAsync(secondMember.Email);
+        var updateId = _fixture.ReserveTelegramUpdateIds(1);
+
+        await AddActiveLinkAsync(firstUserId, 700200, 800200);
+
+        var codeResponse = await secondClient.PostAsync("/api/v1/integrations/telegram/link-code", null);
+        codeResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+        var issuedCode = await codeResponse.Content.ReadFromJsonAsync<TelegramLinkCodeResponseDto>();
+        issuedCode.Should().NotBeNull();
+
+        fakeTelegramApi.EnqueueGetUpdatesResponse(CreateMessageUpdate(
+            updateId,
+            messageId: 42,
+            chatId: 700200,
+            userId: 800200,
+            text: issuedCode!.Code));
+
+        using (var pollScope = _fixture.CreateScope())
+        {
+            var service = pollScope.ServiceProvider.GetRequiredService<ITelegramIntegrationService>();
+            await service.PollAndIngestAsync(CancellationToken.None);
+        }
+
+        using var assertScope = _fixture.CreateScope();
+        var dbContext = assertScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        (await dbContext.TelegramChatLinks.CountAsync(
+            item => item.OwnerUserId == firstUserId && item.UnlinkedAt == null)).Should().Be(0);
+
+        var transferredLink = await dbContext.TelegramChatLinks.SingleAsync(
+            item => item.OwnerUserId == secondUserId && item.UnlinkedAt == null);
+        transferredLink.TelegramChatId.Should().Be(700200);
     }
 
     private async Task AddActiveLinkAsync(Guid ownerUserId, long chatId, long userId)

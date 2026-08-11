@@ -256,8 +256,14 @@ public class ApplicationDbContext : IdentityDbContext<ApplicationUser, IdentityR
             entity.HasKey(e => e.Id);
             entity.Property(e => e.OwnerUserId).IsRequired();
             entity.Property(e => e.LinkedAt).HasDefaultValueSql("CURRENT_TIMESTAMP");
-            entity.HasIndex(e => new { e.OwnerUserId, e.UnlinkedAt });
-            entity.HasIndex(e => new { e.TelegramChatId, e.UnlinkedAt });
+            entity.HasIndex(e => e.OwnerUserId)
+                .HasDatabaseName("IX_TelegramChatLinks_ActiveOwner")
+                .IsUnique()
+                .HasFilter("\"UnlinkedAt\" IS NULL");
+            entity.HasIndex(e => e.TelegramChatId)
+                .HasDatabaseName("IX_TelegramChatLinks_ActiveChat")
+                .IsUnique()
+                .HasFilter("\"UnlinkedAt\" IS NULL");
 
             entity.HasOne<ApplicationUser>()
                 .WithMany()
@@ -273,6 +279,10 @@ public class ApplicationDbContext : IdentityDbContext<ApplicationUser, IdentityR
             entity.Property(e => e.CreatedAt).HasDefaultValueSql("CURRENT_TIMESTAMP");
             entity.HasIndex(e => e.Code).IsUnique();
             entity.HasIndex(e => new { e.OwnerUserId, e.ExpiresAt });
+            entity.HasIndex(e => e.OwnerUserId)
+                .HasDatabaseName("IX_TelegramLinkCodes_ActiveOwner")
+                .IsUnique()
+                .HasFilter("\"ConsumedAt\" IS NULL");
 
             entity.HasOne<ApplicationUser>()
                 .WithMany()
