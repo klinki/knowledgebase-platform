@@ -1,6 +1,7 @@
 # Code Review: Messaging Ingestion v1
 
 - **Date:** 2026-08-10
+- **Completed:** 2026-08-11
 - **Reviewer:** Codex (GPT-5.6)
 - **Target branch:** `codex/implement-telegram-bot-connection`
 - **Target commit:** `276f7323f8087a06f8b37164a4af74660240464d`
@@ -9,22 +10,22 @@
 
 ## Scope and Verdict
 
-This review covers the two implementation commits above the feature specification, including the authenticated API, persistence model, worker polling, Angular settings UI, and automated tests.
+This review assesses the two original implementation commits above the feature specification and tracks the subsequent repair commits across the authenticated API, persistence model, worker polling, Angular settings UI, and automated tests.
 
-- [ ] **APPROVE:** Ready to merge.
-- [x] **REQUEST CHANGES:** Complete every item in the repair checklist.
+- [x] **APPROVE:** Ready to merge.
+- [ ] **REQUEST CHANGES:** Complete every item in the repair checklist.
 
 ## Specification Compliance
 
-- **Authenticated integration API:** Partial pass. Status, link-code issuance, and unlink endpoints exist and are authenticated, but unlink does not invalidate pending link codes.
-- **Private-chat text ingestion:** Partial pass. Unsupported update and media shapes are filtered, but normalization can emit an invalid or oversized source URL and can block the cursor on a poison message.
-- **Capture mapping:** Partial pass. Note content, Telegram metadata, tag, and label are mapped, but `receivedAt` does not use Telegram's message timestamp and URL extraction does not reliably follow Telegram entities.
-- **Persistence:** Fail. The model contains chat links, link codes, and a cursor, but no deployable EF Core migration exists.
-- **Duplicate protection and retry:** Fail. The cursor is committed only after the whole batch, so partial failures can duplicate captures or turn a previously consumed link code into a capture on retry.
-- **One active chat and multi-user isolation:** Fail. Active bindings are not uniquely enforced, and relinking a chat to another owner leaves the previous owner reporting an active link.
-- **Worker long polling:** Fail. The worker project does not compile and the production ingest worker is not given the bot token.
-- **Frontend states:** Partial pass. Linked, unlinked, and code-issued states exist, but an expired code remains visible as `0s` and its timer continues running.
-- **Automated test plan:** Fail. The three added integration tests do not compile, and the specified filtering, expiry, invalid-code, isolation, deduplication, retry, cursor, normalization, and frontend-state cases are absent.
+- **Authenticated integration API:** Pass. Status, concurrent link-code issuance, unlink, pending-code invalidation, and ownership transfer are authenticated and covered.
+- **Private-chat text ingestion:** Pass. Private text is accepted; group, media-only, inline, unlinked, and post-unlink updates are ignored while the cursor advances.
+- **Capture mapping:** Pass. Telegram text, entity-aware URLs, timestamps, bounded display metadata, tags, and labels map to the existing note capture contract.
+- **Persistence:** Pass. Deployable migrations create the Telegram schema, idempotency ledger, and filtered uniqueness constraints, with a current EF model snapshot.
+- **Duplicate protection and retry:** Pass. Each update and cursor checkpoint commit atomically, captured messages are uniquely reserved, pending processing enqueue is retryable, and replay/transient-failure tests remain duplicate-free.
+- **One active chat and multi-user isolation:** Pass. Filtered unique indexes and serialized link-code lifecycle changes enforce active owner/chat/code integrity and isolated capture ownership.
+- **Worker long polling:** Pass. The worker builds, receives validated production configuration, resumes from its cursor, retries failed cycles, and keeps the bot token out of framework request logs.
+- **Frontend states:** Pass. Linked, unlinked, issued-code, expired-code, refresh, and unlink interactions are implemented and covered.
+- **Automated test plan:** Pass. Backend unit, worker, PostgreSQL integration, normalization, and Angular state coverage now exercise every automated scenario listed in the feature specification.
 
 ## Findings
 
@@ -126,4 +127,14 @@ This review covers the two implementation commits above the feature specificatio
 
 ## Final Verification
 
-Pending completion of the repair checklist.
+- `git fetch origin master`: `origin/master` remains `ce8273d`; it is the branch merge base, so no rebase was required (`0` master-only commits).
+- `git diff --check 01fb114...HEAD`: passed.
+- Full .NET solution build: passed with pre-existing package-vulnerability and nullable-analysis warnings.
+- Backend unit and worker tests: 98 passed.
+- PostgreSQL-backed backend integration tests: 117 passed, including all 14 Telegram integration tests.
+- EF Core pending-model check: passed with no changes since the latest migration.
+- Generated Telegram binding-integrity migration SQL: passed inspection.
+- Frontend tests: 68 passed across 19 files.
+- Angular 21 production build: passed under Node.js 24 with pre-existing stylesheet-budget and local LMDB cache warnings.
+- Production Docker Compose configuration: passed.
+- Live Telegram bot/manual-chat scenarios were not run because no production bot token or Telegram chat was placed in scope; the fake Bot API integration suite covers the equivalent automated flows.
