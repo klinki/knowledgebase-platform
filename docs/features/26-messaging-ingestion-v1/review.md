@@ -77,6 +77,8 @@ This review covers the two implementation commits above the feature specificatio
 
 ### F6 — Medium — Capture normalization can produce invalid data and inaccurate metadata
 
+**Status:** Resolved in the F6 repair commit. A focused normalizer now honors Telegram URL and text-link entities in message order, validates URL and content limits, trims fallback URL punctuation, uses the Telegram message timestamp, and assembles bounded sender/chat display names.
+
 - **Evidence:** [URL extraction](../../../backend/src/SentinelKnowledgebase.Application/Services/Telegram/TelegramIntegrationService.cs) uses `https?://\S+`, which includes trailing punctuation, ignores Telegram URL entities, and can exceed the capture contract's 2,048-character `SourceUrl` limit.
 - **Evidence:** Internal ingestion bypasses API validation, so an invalid URL can reach a length-constrained database column and repeatedly prevent cursor advancement.
 - **Evidence:** `receivedAt` is set to local processing time instead of the Telegram message timestamp, and available sender/chat names are only partially assembled.
@@ -104,7 +106,7 @@ This review covers the two implementation commits above the feature specificatio
 - [x] **F3:** Harden and wire Telegram production configuration without logging the bot token.
 - [x] **F4:** Make per-update ingestion, cursor advancement, and capture enqueue idempotent and restart-safe.
 - [x] **F5:** Enforce active binding ownership, single-use linking, and unlink invalidation.
-- [ ] **F6:** Normalize Telegram text, URLs, timestamps, and display metadata to the capture contract.
+- [x] **F6:** Normalize Telegram text, URLs, timestamps, and display metadata to the capture contract.
 - [ ] **F7:** Implement and test an explicit frontend link-code expiry state.
 - [ ] **F8:** Complete the feature-spec backend, worker, and frontend regression coverage.
 

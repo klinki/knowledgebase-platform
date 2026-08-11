@@ -1,25 +1,20 @@
 using System.Data;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 
 using Hangfire;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
-using SentinelKnowledgebase.Application.DTOs.Capture;
 using SentinelKnowledgebase.Application.DTOs.Integrations;
-using SentinelKnowledgebase.Application.DTOs.Labels;
 using SentinelKnowledgebase.Application.Services.Interfaces;
 using SentinelKnowledgebase.Domain.Entities;
-using SentinelKnowledgebase.Domain.Enums;
 using SentinelKnowledgebase.Infrastructure.Data;
 
 namespace SentinelKnowledgebase.Application.Services.Telegram;
 
 public sealed class TelegramIntegrationService : ITelegramIntegrationService
 {
-    private static readonly Regex UrlRegex = new(@"https?://\S+", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private readonly ApplicationDbContext _dbContext;
     private readonly ICaptureService _captureService;
     private readonly ICaptureProcessingAdminService _captureProcessingAdminService;
@@ -257,29 +252,14 @@ public sealed class TelegramIntegrationService : ITelegramIntegrationService
             return;
         }
 
-        var url = UrlRegex.Match(text).Value;
-        var metadata = JsonSerializer.Serialize(new Dictionary<string, object?>
-        {
-            ["source"] = "telegram",
-            ["importSource"] = "telegram_bot",
-            ["telegramChatId"] = chatId,
-            ["telegramUserId"] = telegramUserId,
-            ["telegramMessageId"] = messageId,
-            ["telegramUpdateId"] = updateId,
-            ["receivedAt"] = DateTimeOffset.UtcNow,
-            ["chatDisplayName"] = link.ChatDisplayName,
-            ["senderDisplayName"] = link.SenderDisplayName
-        });
-
-        var request = new CaptureRequestDto
-        {
-            ContentType = ContentType.Note,
-            RawContent = text.Length > _options.MaxRawContentLength ? text[.._options.MaxRawContentLength] : text,
-            SourceUrl = string.IsNullOrWhiteSpace(url) ? string.Empty : url,
-            Metadata = metadata,
-            Tags = ["telegram"],
-            Labels = [new LabelAssignmentDto { Category = "Source", Value = "Telegram" }]
-        };
+        var request = TelegramCaptureNormalizer.Normalize(
+            message,
+            updateId,
+            chatId,
+            telegramUserId,
+            messageId,
+            link,
+            _options.MaxRawContentLength);
 
         var capture = await _captureService.CreateCaptureAsync(link.OwnerUserId, request);
         _dbContext.TelegramIngestedMessages.Add(new TelegramIngestedMessage
@@ -366,12 +346,10 @@ public sealed class TelegramIntegrationService : ITelegramIntegrationService
 
         await _dbContext.SaveChangesAsync(cancellationToken);
 
-        var chatTitle = chat.TryGetProperty("username", out var username)
-            ? username.GetString()
-            : chat.TryGetProperty("first_name", out var firstName) ? firstName.GetString() : null;
-        var sender = fromNode?.TryGetProperty("username", out var senderUsername) == true
-            ? senderUsername.GetString()
-            : fromNode?.TryGetProperty("first_name", out var senderFirstName) == true ? senderFirstName.GetString() : null;
+        var chatTitle = TelegramCaptureNormalizer.GetDisplayName(chat);
+        var sender = fromNode is { } senderNode
+            ? TelegramCaptureNormalizer.GetDisplayName(senderNode)
+            : null;
 
         _dbContext.TelegramChatLinks.Add(new TelegramChatLink
         {
