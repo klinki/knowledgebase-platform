@@ -6,7 +6,7 @@ import {
   AuthService,
   SupportedLanguage,
   TelegramLinkStatus,
-  UserLanguagePreferences
+  UserLanguagePreferences,
 } from '../../core/services/auth.service';
 
 @Component({
@@ -14,7 +14,7 @@ import {
   standalone: true,
   imports: [CommonModule, FormsModule],
   templateUrl: './settings.component.html',
-  styleUrl: './settings.component.scss'
+  styleUrl: './settings.component.scss',
 })
 export class SettingsComponent implements OnInit, OnDestroy {
   private readonly authService = inject(AuthService);
@@ -32,6 +32,7 @@ export class SettingsComponent implements OnInit, OnDestroy {
   telegramStatus = signal<TelegramLinkStatus | null>(null);
   telegramError = signal<string | null>(null);
   telegramCodeSecondsRemaining = signal(0);
+  telegramCodeExpired = signal(false);
 
   async ngOnInit(): Promise<void> {
     await this.loadPreferences();
@@ -49,12 +50,12 @@ export class SettingsComponent implements OnInit, OnDestroy {
   setDefaultLanguage(languageCode: string): void {
     this.defaultLanguageCode.set(languageCode);
     this.successMessage.set(null);
-    this.preservedLanguageCodes.update(codes => codes.filter(code => code !== languageCode));
+    this.preservedLanguageCodes.update((codes) => codes.filter((code) => code !== languageCode));
   }
 
   togglePreserved(languageCode: string, checked: boolean): void {
     this.successMessage.set(null);
-    this.preservedLanguageCodes.update(codes => {
+    this.preservedLanguageCodes.update((codes) => {
       const next = new Set(codes);
       if (checked) {
         next.add(languageCode);
@@ -74,7 +75,9 @@ export class SettingsComponent implements OnInit, OnDestroy {
     try {
       const preferences = await this.authService.updatePreferences({
         defaultLanguageCode: this.defaultLanguageCode(),
-        preservedLanguageCodes: this.preservedLanguageCodes().filter(code => code !== this.defaultLanguageCode())
+        preservedLanguageCodes: this.preservedLanguageCodes().filter(
+          (code) => code !== this.defaultLanguageCode(),
+        ),
       });
       this.applyPreferences(preferences);
       this.successMessage.set('Language preferences saved.');
@@ -154,6 +157,7 @@ export class SettingsComponent implements OnInit, OnDestroy {
 
   private startCountdown(status: TelegramLinkStatus): void {
     this.stopCountdown();
+    this.telegramCodeExpired.set(false);
     const expiresAt = status.pendingCode?.expiresAt;
     if (!expiresAt) {
       this.telegramCodeSecondsRemaining.set(0);
@@ -162,11 +166,20 @@ export class SettingsComponent implements OnInit, OnDestroy {
 
     const update = (): void => {
       const ms = new Date(expiresAt).getTime() - Date.now();
-      this.telegramCodeSecondsRemaining.set(Math.max(0, Math.floor(ms / 1000)));
+      if (ms <= 0) {
+        this.telegramCodeSecondsRemaining.set(0);
+        this.telegramCodeExpired.set(true);
+        this.stopCountdown();
+        return;
+      }
+
+      this.telegramCodeSecondsRemaining.set(Math.ceil(ms / 1000));
     };
 
     update();
-    this.countdownTimer = setInterval(update, 1000);
+    if (!this.telegramCodeExpired()) {
+      this.countdownTimer = setInterval(update, 1000);
+    }
   }
 
   private stopCountdown(): void {

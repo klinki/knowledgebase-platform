@@ -87,6 +87,8 @@ This review covers the two implementation commits above the feature specificatio
 
 ### F7 — Medium — The settings UI never transitions a pending code to an expired state
 
+**Status:** Resolved in the F7 repair commit. The Angular settings flow now stops its timer at expiry, renders a distinct expired-code state, resets that state on status changes, and tests unlinked, issued, linked, unlink, and expired interactions.
+
 - **Evidence:** [Settings countdown](../../../frontend/src/app/features/settings/settings.component.ts) clamps the remaining seconds to zero but leaves the interval running and retains the pending code.
 - **Evidence:** [Settings template](../../../frontend/src/app/features/settings/settings.component.html) continues to render `Expires in 0s` rather than an expiry state.
 - **Impact:** The UI implies that an unusable code is still pending and performs unnecessary timer work until navigation destroys the component.
@@ -107,7 +109,7 @@ This review covers the two implementation commits above the feature specificatio
 - [x] **F4:** Make per-update ingestion, cursor advancement, and capture enqueue idempotent and restart-safe.
 - [x] **F5:** Enforce active binding ownership, single-use linking, and unlink invalidation.
 - [x] **F6:** Normalize Telegram text, URLs, timestamps, and display metadata to the capture contract.
-- [ ] **F7:** Implement and test an explicit frontend link-code expiry state.
+- [x] **F7:** Implement and test an explicit frontend link-code expiry state.
 - [ ] **F8:** Complete the feature-spec backend, worker, and frontend regression coverage.
 
 ## Baseline Verification
