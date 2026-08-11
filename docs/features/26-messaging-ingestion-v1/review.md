@@ -58,6 +58,8 @@ This review covers the two implementation commits above the feature specificatio
 
 ### F4 — High — Polling is not idempotent across partial failures or restarts
 
+**Status:** Resolved in the F4 repair commit. Each update now locks and advances the cursor in the same transaction as link consumption or capture creation, while a unique captured-message record prevents replay and retains retryable processing-enqueue state.
+
 - **Evidence:** [Polling implementation](../../../backend/src/SentinelKnowledgebase.Application/Services/Telegram/TelegramIntegrationService.cs) creates captures and consumes link codes inside the loop but advances `LastProcessedUpdateId` only after every update succeeds.
 - **Evidence:** No processed-update or message identifier is stored despite the specification requiring duplicate protection by `update_id` or message identifiers.
 - **Impact:** If a later update, database save, or enqueue operation fails, the next poll replays earlier updates. Captures can be duplicated; a replayed link-code message can become a normal capture after its first pass consumed the code. A failure after capture creation can also leave processing enqueue state ambiguous.
@@ -98,7 +100,7 @@ This review covers the two implementation commits above the feature specificatio
 - [x] **F1:** Restore worker and Telegram integration-test compilation.
 - [x] **F2:** Add deterministic, deployable Telegram persistence migrations.
 - [x] **F3:** Harden and wire Telegram production configuration without logging the bot token.
-- [ ] **F4:** Make per-update ingestion, cursor advancement, and capture enqueue idempotent and restart-safe.
+- [x] **F4:** Make per-update ingestion, cursor advancement, and capture enqueue idempotent and restart-safe.
 - [ ] **F5:** Enforce active binding ownership, single-use linking, and unlink invalidation.
 - [ ] **F6:** Normalize Telegram text, URLs, timestamps, and display metadata to the capture contract.
 - [ ] **F7:** Implement and test an explicit frontend link-code expiry state.

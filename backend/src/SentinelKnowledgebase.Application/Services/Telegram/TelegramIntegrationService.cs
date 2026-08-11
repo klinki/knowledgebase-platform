@@ -1,4 +1,4 @@
-using System.Text;
+using System.Data;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -119,104 +119,181 @@ public sealed class TelegramIntegrationService : ITelegramIntegrationService
             return;
         }
 
-        var state = await _dbContext.TelegramIngestionStates.FirstOrDefaultAsync(item => item.Id == TelegramIngestionState.SingletonId, cancellationToken)
-            ?? new TelegramIngestionState { Id = TelegramIngestionState.SingletonId, UpdatedAt = DateTimeOffset.UtcNow };
+        await EnsureIngestionStateAsync(cancellationToken);
+        await EnqueuePendingCapturesAsync(cancellationToken);
+        var lastProcessedUpdateId = await _dbContext.TelegramIngestionStates
+            .AsNoTracking()
+            .Where(item => item.Id == TelegramIngestionState.SingletonId)
+            .Select(item => item.LastProcessedUpdateId)
+            .SingleAsync(cancellationToken);
 
-        if (_dbContext.Entry(state).State == EntityState.Detached)
-        {
-            _dbContext.TelegramIngestionStates.Add(state);
-            await _dbContext.SaveChangesAsync(cancellationToken);
-        }
-
-        var endpoint = $"https://api.telegram.org/bot{_options.BotToken}/getUpdates?offset={state.LastProcessedUpdateId + 1}&timeout={_options.PollTimeoutSeconds}&limit={_options.PollLimit}";
+        var endpoint = $"https://api.telegram.org/bot{_options.BotToken}/getUpdates?offset={lastProcessedUpdateId + 1}&timeout={_options.PollTimeoutSeconds}&limit={_options.PollLimit}";
         var httpClient = _httpClientFactory.CreateClient(TelegramIntegrationOptions.HttpClientName);
         using var response = await httpClient.GetAsync(endpoint, cancellationToken);
         response.EnsureSuccessStatusCode();
 
         await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
         using var json = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
-        var updates = json.RootElement.GetProperty("result");
-        long maxUpdateId = state.LastProcessedUpdateId;
+        var updates = json.RootElement
+            .GetProperty("result")
+            .EnumerateArray()
+            .OrderBy(update => update.GetProperty("update_id").GetInt64())
+            .ToList();
 
-        foreach (var update in updates.EnumerateArray())
+        foreach (var update in updates)
         {
-            var updateId = update.GetProperty("update_id").GetInt64();
-            if (updateId > maxUpdateId)
-            {
-                maxUpdateId = updateId;
-            }
-
-            if (!update.TryGetProperty("message", out var message))
-            {
-                continue;
-            }
-
-            if (!message.TryGetProperty("chat", out var chat) || !chat.TryGetProperty("type", out var chatType) || chatType.GetString() != "private")
-            {
-                continue;
-            }
-
-            var text = message.TryGetProperty("text", out var textNode) ? textNode.GetString() : null;
-            if (string.IsNullOrWhiteSpace(text))
-            {
-                continue;
-            }
-
-            var chatId = chat.GetProperty("id").GetInt64();
-            var telegramUserId = message.TryGetProperty("from", out var fromNode) && fromNode.TryGetProperty("id", out var fromId)
-                ? fromId.GetInt64()
-                : 0;
-            var messageId = message.GetProperty("message_id").GetInt64();
-
-            if (await TryConsumeLinkCodeAsync(text.Trim(), chatId, telegramUserId, chat, fromNode: message.TryGetProperty("from", out var sender) ? sender : null, cancellationToken))
-            {
-                continue;
-            }
-
-            var link = await _dbContext.TelegramChatLinks
-                .Where(item => item.TelegramChatId == chatId && item.UnlinkedAt == null)
-                .OrderByDescending(item => item.LinkedAt)
-                .FirstOrDefaultAsync(cancellationToken);
-            if (link == null)
-            {
-                continue;
-            }
-
-            var url = UrlRegex.Match(text).Value;
-            var metadata = JsonSerializer.Serialize(new Dictionary<string, object?>
-            {
-                ["source"] = "telegram",
-                ["importSource"] = "telegram_bot",
-                ["telegramChatId"] = chatId,
-                ["telegramUserId"] = telegramUserId,
-                ["telegramMessageId"] = messageId,
-                ["telegramUpdateId"] = updateId,
-                ["receivedAt"] = DateTimeOffset.UtcNow,
-                ["chatDisplayName"] = link.ChatDisplayName,
-                ["senderDisplayName"] = link.SenderDisplayName
-            });
-
-            var request = new CaptureRequestDto
-            {
-                ContentType = ContentType.Note,
-                RawContent = text.Length > _options.MaxRawContentLength ? text[.._options.MaxRawContentLength] : text,
-                SourceUrl = string.IsNullOrWhiteSpace(url) ? string.Empty : url,
-                Metadata = metadata,
-                Tags = ["telegram"],
-                Labels = [new LabelAssignmentDto { Category = "Source", Value = "Telegram" }]
-            };
-
-            var capture = await _captureService.CreateCaptureAsync(link.OwnerUserId, request);
-            if (!await _captureProcessingAdminService.IsPausedAsync())
-            {
-                _backgroundJobClient.Enqueue<ICaptureService>(service => service.ProcessCaptureAsync(capture.Id));
-            }
+            await ProcessUpdateAsync(update, cancellationToken);
         }
 
-        if (maxUpdateId > state.LastProcessedUpdateId)
+        await EnqueuePendingCapturesAsync(cancellationToken);
+    }
+
+    private async Task ProcessUpdateAsync(JsonElement update, CancellationToken cancellationToken)
+    {
+        var updateId = update.GetProperty("update_id").GetInt64();
+        await using var transaction = await _dbContext.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+
+        try
         {
-            state.LastProcessedUpdateId = maxUpdateId;
+            var state = await _dbContext.TelegramIngestionStates
+                .FromSqlInterpolated($$"""
+                    SELECT *
+                    FROM "TelegramIngestionStates"
+                    WHERE "Id" = {{TelegramIngestionState.SingletonId}}
+                    FOR UPDATE
+                    """)
+                .SingleAsync(cancellationToken);
+
+            if (updateId <= state.LastProcessedUpdateId)
+            {
+                await transaction.CommitAsync(cancellationToken);
+                return;
+            }
+
+            await ProcessUpdateContentAsync(update, updateId, cancellationToken);
+
+            state.LastProcessedUpdateId = updateId;
             state.UpdatedAt = DateTimeOffset.UtcNow;
+            await _dbContext.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+        }
+        finally
+        {
+            _dbContext.ChangeTracker.Clear();
+        }
+    }
+
+    private async Task ProcessUpdateContentAsync(JsonElement update, long updateId, CancellationToken cancellationToken)
+    {
+        if (!update.TryGetProperty("message", out var message))
+        {
+            return;
+        }
+
+        if (!message.TryGetProperty("chat", out var chat) || !chat.TryGetProperty("type", out var chatType) || chatType.GetString() != "private")
+        {
+            return;
+        }
+
+        var text = message.TryGetProperty("text", out var textNode) ? textNode.GetString() : null;
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return;
+        }
+
+        var chatId = chat.GetProperty("id").GetInt64();
+        var telegramUserId = message.TryGetProperty("from", out var fromNode) && fromNode.TryGetProperty("id", out var fromId)
+            ? fromId.GetInt64()
+            : 0;
+        var messageId = message.GetProperty("message_id").GetInt64();
+
+        if (await TryConsumeLinkCodeAsync(text.Trim(), chatId, telegramUserId, chat, fromNode: message.TryGetProperty("from", out var sender) ? sender : null, cancellationToken))
+        {
+            return;
+        }
+
+        var link = await _dbContext.TelegramChatLinks
+            .Where(item => item.TelegramChatId == chatId && item.UnlinkedAt == null)
+            .OrderByDescending(item => item.LinkedAt)
+            .FirstOrDefaultAsync(cancellationToken);
+        if (link == null)
+        {
+            return;
+        }
+
+        var alreadyIngested = await _dbContext.TelegramIngestedMessages.AnyAsync(
+            item => item.TelegramUpdateId == updateId
+                || item.TelegramChatId == chatId && item.TelegramMessageId == messageId,
+            cancellationToken);
+        if (alreadyIngested)
+        {
+            return;
+        }
+
+        var url = UrlRegex.Match(text).Value;
+        var metadata = JsonSerializer.Serialize(new Dictionary<string, object?>
+        {
+            ["source"] = "telegram",
+            ["importSource"] = "telegram_bot",
+            ["telegramChatId"] = chatId,
+            ["telegramUserId"] = telegramUserId,
+            ["telegramMessageId"] = messageId,
+            ["telegramUpdateId"] = updateId,
+            ["receivedAt"] = DateTimeOffset.UtcNow,
+            ["chatDisplayName"] = link.ChatDisplayName,
+            ["senderDisplayName"] = link.SenderDisplayName
+        });
+
+        var request = new CaptureRequestDto
+        {
+            ContentType = ContentType.Note,
+            RawContent = text.Length > _options.MaxRawContentLength ? text[.._options.MaxRawContentLength] : text,
+            SourceUrl = string.IsNullOrWhiteSpace(url) ? string.Empty : url,
+            Metadata = metadata,
+            Tags = ["telegram"],
+            Labels = [new LabelAssignmentDto { Category = "Source", Value = "Telegram" }]
+        };
+
+        var capture = await _captureService.CreateCaptureAsync(link.OwnerUserId, request);
+        _dbContext.TelegramIngestedMessages.Add(new TelegramIngestedMessage
+        {
+            TelegramUpdateId = updateId,
+            TelegramChatId = chatId,
+            TelegramMessageId = messageId,
+            OwnerUserId = link.OwnerUserId,
+            CaptureId = capture.Id,
+            CreatedAt = DateTimeOffset.UtcNow
+        });
+    }
+
+    private async Task EnsureIngestionStateAsync(CancellationToken cancellationToken)
+    {
+        await _dbContext.Database.ExecuteSqlInterpolatedAsync($$"""
+            INSERT INTO "TelegramIngestionStates" ("Id", "LastProcessedUpdateId", "UpdatedAt")
+            VALUES ({{TelegramIngestionState.SingletonId}}, 0, CURRENT_TIMESTAMP)
+            ON CONFLICT ("Id") DO NOTHING
+            """, cancellationToken);
+    }
+
+    private async Task EnqueuePendingCapturesAsync(CancellationToken cancellationToken)
+    {
+        if (await _captureProcessingAdminService.IsPausedAsync())
+        {
+            return;
+        }
+
+        var pendingMessages = await _dbContext.TelegramIngestedMessages
+            .Where(item => item.ProcessingEnqueuedAt == null)
+            .OrderBy(item => item.CreatedAt)
+            .Take(100)
+            .ToListAsync(cancellationToken);
+
+        foreach (var pendingMessage in pendingMessages)
+        {
+            var jobId = _backgroundJobClient.Enqueue<ICaptureService>(
+                service => service.ProcessCaptureAsync(pendingMessage.CaptureId));
+            pendingMessage.ProcessingJobId = jobId;
+            pendingMessage.ProcessingEnqueuedAt = DateTimeOffset.UtcNow;
             await _dbContext.SaveChangesAsync(cancellationToken);
         }
     }

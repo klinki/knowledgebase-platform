@@ -22,6 +22,7 @@ public class IntegrationTestFixture : IAsyncLifetime
 
     private PostgreSqlContainer _container = null!;
     private WebApplicationFactory<Program> _factory = null!;
+    private long _telegramUpdateSequence = 10000;
     public HttpClient HttpClient = null!;
     
     public async Task InitializeAsync()
@@ -187,6 +188,11 @@ public class IntegrationTestFixture : IAsyncLifetime
     internal FakeTelegramApiHttpClientFactory GetFakeTelegramApi()
     {
         return _factory.Services.GetRequiredService<FakeTelegramApiHttpClientFactory>();
+    }
+
+    internal long ReserveTelegramUpdateIds(int count)
+    {
+        return Interlocked.Add(ref _telegramUpdateSequence, count) - count + 1;
     }
 
     public async Task DisposeAsync()

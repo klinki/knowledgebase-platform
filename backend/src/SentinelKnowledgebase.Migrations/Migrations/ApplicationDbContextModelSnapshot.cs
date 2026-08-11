@@ -760,6 +760,50 @@ namespace SentinelKnowledgebase.Migrations.Migrations
                     b.ToTable("TelegramChatLinks");
                 });
 
+            modelBuilder.Entity("SentinelKnowledgebase.Domain.Entities.TelegramIngestedMessage", b =>
+                {
+                    b.Property<long>("TelegramUpdateId")
+                        .HasColumnType("bigint");
+
+                    b.Property<Guid>("CaptureId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasDefaultValueSql("CURRENT_TIMESTAMP");
+
+                    b.Property<Guid>("OwnerUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("ProcessingEnqueuedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ProcessingJobId")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<long>("TelegramChatId")
+                        .HasColumnType("bigint");
+
+                    b.Property<long>("TelegramMessageId")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("TelegramUpdateId");
+
+                    b.HasIndex("CaptureId")
+                        .IsUnique();
+
+                    b.HasIndex("OwnerUserId");
+
+                    b.HasIndex("ProcessingEnqueuedAt", "CreatedAt");
+
+                    b.HasIndex("TelegramChatId", "TelegramMessageId")
+                        .IsUnique();
+
+                    b.ToTable("TelegramIngestedMessages");
+                });
+
             modelBuilder.Entity("SentinelKnowledgebase.Domain.Entities.TelegramIngestionState", b =>
                 {
                     b.Property<int>("Id")
@@ -1356,6 +1400,21 @@ namespace SentinelKnowledgebase.Migrations.Migrations
 
             modelBuilder.Entity("SentinelKnowledgebase.Domain.Entities.TelegramChatLink", b =>
                 {
+                    b.HasOne("SentinelKnowledgebase.Infrastructure.Authentication.ApplicationUser", null)
+                        .WithMany()
+                        .HasForeignKey("OwnerUserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("SentinelKnowledgebase.Domain.Entities.TelegramIngestedMessage", b =>
+                {
+                    b.HasOne("SentinelKnowledgebase.Domain.Entities.RawCapture", null)
+                        .WithOne()
+                        .HasForeignKey("SentinelKnowledgebase.Domain.Entities.TelegramIngestedMessage", "CaptureId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
                     b.HasOne("SentinelKnowledgebase.Infrastructure.Authentication.ApplicationUser", null)
                         .WithMany()
                         .HasForeignKey("OwnerUserId")

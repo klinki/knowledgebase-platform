@@ -35,6 +35,7 @@ public class ApplicationDbContext : IdentityDbContext<ApplicationUser, IdentityR
     public DbSet<TelegramChatLink> TelegramChatLinks { get; set; }
     public DbSet<TelegramLinkCode> TelegramLinkCodes { get; set; }
     public DbSet<TelegramIngestionState> TelegramIngestionStates { get; set; }
+    public DbSet<TelegramIngestedMessage> TelegramIngestedMessages { get; set; }
     
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -285,6 +286,29 @@ public class ApplicationDbContext : IdentityDbContext<ApplicationUser, IdentityR
             entity.Property(e => e.Id).ValueGeneratedNever();
             entity.Property(e => e.LastProcessedUpdateId).HasDefaultValue(0L);
             entity.Property(e => e.UpdatedAt).HasDefaultValueSql("CURRENT_TIMESTAMP");
+        });
+
+        modelBuilder.Entity<TelegramIngestedMessage>(entity =>
+        {
+            entity.HasKey(e => e.TelegramUpdateId);
+            entity.Property(e => e.TelegramUpdateId).ValueGeneratedNever();
+            entity.Property(e => e.OwnerUserId).IsRequired();
+            entity.Property(e => e.CaptureId).IsRequired();
+            entity.Property(e => e.CreatedAt).HasDefaultValueSql("CURRENT_TIMESTAMP");
+            entity.Property(e => e.ProcessingJobId).HasMaxLength(100);
+            entity.HasIndex(e => new { e.TelegramChatId, e.TelegramMessageId }).IsUnique();
+            entity.HasIndex(e => e.CaptureId).IsUnique();
+            entity.HasIndex(e => new { e.ProcessingEnqueuedAt, e.CreatedAt });
+
+            entity.HasOne<ApplicationUser>()
+                .WithMany()
+                .HasForeignKey(e => e.OwnerUserId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasOne<RawCapture>()
+                .WithOne()
+                .HasForeignKey<TelegramIngestedMessage>(e => e.CaptureId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
 
         modelBuilder.Entity<AssistantChatSession>(entity =>

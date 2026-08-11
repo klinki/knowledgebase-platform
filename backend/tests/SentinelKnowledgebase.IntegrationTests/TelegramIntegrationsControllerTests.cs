@@ -62,6 +62,7 @@ public class TelegramIntegrationsControllerTests
         var member = await _fixture.CreateMemberClientAsync();
         using var client = member.Client;
         var memberUserId = await _fixture.GetUserIdByEmailAsync(member.Email);
+        var firstUpdateId = _fixture.ReserveTelegramUpdateIds(2);
 
         var codeResponse = await client.PostAsync("/api/v1/integrations/telegram/link-code", null);
         codeResponse.StatusCode.Should().Be(HttpStatusCode.OK);
@@ -73,7 +74,7 @@ public class TelegramIntegrationsControllerTests
           "ok": true,
           "result": [
             {
-              "update_id": 1001,
+              "update_id": {{firstUpdateId}},
               "message": {
                 "message_id": 11,
                 "text": "{{issuedCode!.Code}}",
@@ -82,7 +83,7 @@ public class TelegramIntegrationsControllerTests
               }
             },
             {
-              "update_id": 1002,
+              "update_id": {{firstUpdateId + 1}},
               "message": {
                 "message_id": 12,
                 "text": "hello from telegram https://example.com/telegram-link",
@@ -121,7 +122,128 @@ public class TelegramIntegrationsControllerTests
         metadata.RootElement.GetProperty("source").GetString().Should().Be("telegram");
         metadata.RootElement.GetProperty("importSource").GetString().Should().Be("telegram_bot");
         metadata.RootElement.GetProperty("telegramChatId").GetInt64().Should().Be(555001);
-        metadata.RootElement.GetProperty("telegramUpdateId").GetInt64().Should().Be(1002);
+        metadata.RootElement.GetProperty("telegramUpdateId").GetInt64().Should().Be(firstUpdateId + 1);
+    }
+
+    [Fact]
+    public async Task Polling_ReplayedMessageWithNewUpdateId_DoesNotCreateDuplicateCapture()
+    {
+        var fakeTelegramApi = _fixture.GetFakeTelegramApi();
+        fakeTelegramApi.Reset();
+
+        var member = await _fixture.CreateMemberClientAsync();
+        using var client = member.Client;
+        var memberUserId = await _fixture.GetUserIdByEmailAsync(member.Email);
+        var firstUpdateId = _fixture.ReserveTelegramUpdateIds(2);
+
+        await AddActiveLinkAsync(memberUserId, 555101, 987101);
+
+        fakeTelegramApi.EnqueueGetUpdatesResponse(CreateMessageUpdate(
+            firstUpdateId,
+            messageId: 21,
+            chatId: 555101,
+            userId: 987101,
+            text: "idempotent telegram message"));
+        fakeTelegramApi.EnqueueGetUpdatesResponse(CreateMessageUpdate(
+            firstUpdateId + 1,
+            messageId: 21,
+            chatId: 555101,
+            userId: 987101,
+            text: "idempotent telegram message"));
+
+        using (var scope = _fixture.CreateScope())
+        {
+            var service = scope.ServiceProvider.GetRequiredService<ITelegramIntegrationService>();
+            await service.PollAndIngestAsync(CancellationToken.None);
+            await service.PollAndIngestAsync(CancellationToken.None);
+        }
+
+        using var assertScope = _fixture.CreateScope();
+        var dbContext = assertScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        (await dbContext.RawCaptures.CountAsync(item => item.OwnerUserId == memberUserId)).Should().Be(1);
+        (await dbContext.TelegramIngestedMessages.CountAsync(item => item.OwnerUserId == memberUserId)).Should().Be(1);
+
+        var state = await dbContext.TelegramIngestionStates.SingleAsync();
+        state.LastProcessedUpdateId.Should().Be(firstUpdateId + 1);
+    }
+
+    [Fact]
+    public async Task Polling_LaterUpdateFails_CommitsEarlierUpdateWithoutDuplicateOnRetry()
+    {
+        var fakeTelegramApi = _fixture.GetFakeTelegramApi();
+        fakeTelegramApi.Reset();
+
+        var member = await _fixture.CreateMemberClientAsync();
+        using var client = member.Client;
+        var memberUserId = await _fixture.GetUserIdByEmailAsync(member.Email);
+        var firstUpdateId = _fixture.ReserveTelegramUpdateIds(2);
+
+        await AddActiveLinkAsync(memberUserId, 555201, 987201);
+
+        fakeTelegramApi.EnqueueGetUpdatesResponse($$"""
+        {
+          "ok": true,
+          "result": [
+            {
+              "update_id": {{firstUpdateId}},
+              "message": {
+                "message_id": 31,
+                "text": "first committed telegram message",
+                "chat": { "id": 555201, "type": "private" },
+                "from": { "id": 987201 }
+              }
+            },
+            {
+              "update_id": {{firstUpdateId + 1}},
+              "message": {
+                "text": "temporarily malformed telegram message",
+                "chat": { "id": 555201, "type": "private" },
+                "from": { "id": 987201 }
+              }
+            }
+          ]
+        }
+        """);
+        fakeTelegramApi.EnqueueGetUpdatesResponse($$"""
+        {
+          "ok": true,
+          "result": [
+            {
+              "update_id": {{firstUpdateId}},
+              "message": {
+                "message_id": 31,
+                "text": "first committed telegram message",
+                "chat": { "id": 555201, "type": "private" },
+                "from": { "id": 987201 }
+              }
+            },
+            {
+              "update_id": {{firstUpdateId + 1}},
+              "message": {
+                "message_id": 32,
+                "text": "recovered telegram message",
+                "chat": { "id": 555201, "type": "private" },
+                "from": { "id": 987201 }
+              }
+            }
+          ]
+        }
+        """);
+
+        using (var scope = _fixture.CreateScope())
+        {
+            var service = scope.ServiceProvider.GetRequiredService<ITelegramIntegrationService>();
+            await Assert.ThrowsAsync<KeyNotFoundException>(() => service.PollAndIngestAsync(CancellationToken.None));
+            await service.PollAndIngestAsync(CancellationToken.None);
+        }
+
+        using var assertScope = _fixture.CreateScope();
+        var dbContext = assertScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        (await dbContext.RawCaptures.CountAsync(item => item.OwnerUserId == memberUserId)).Should().Be(2);
+        (await dbContext.TelegramIngestedMessages.CountAsync(item => item.OwnerUserId == memberUserId)).Should().Be(2);
+
+        var state = await dbContext.TelegramIngestionStates.SingleAsync();
+        state.LastProcessedUpdateId.Should().Be(firstUpdateId + 1);
     }
 
     [Fact]
@@ -156,5 +278,42 @@ public class TelegramIntegrationsControllerTests
             .Where(item => item.OwnerUserId == memberUserId && item.UnlinkedAt == null)
             .SingleOrDefaultAsync();
         activeLink.Should().BeNull();
+    }
+
+    private async Task AddActiveLinkAsync(Guid ownerUserId, long chatId, long userId)
+    {
+        await _fixture.ExecuteDbContextAsync(dbContext =>
+        {
+            dbContext.TelegramChatLinks.Add(new TelegramChatLink
+            {
+                Id = Guid.NewGuid(),
+                OwnerUserId = ownerUserId,
+                TelegramChatId = chatId,
+                TelegramUserId = userId,
+                LinkedAt = DateTimeOffset.UtcNow
+            });
+
+            return Task.CompletedTask;
+        });
+    }
+
+    private static string CreateMessageUpdate(long updateId, long messageId, long chatId, long userId, string text)
+    {
+        return $$"""
+        {
+          "ok": true,
+          "result": [
+            {
+              "update_id": {{updateId}},
+              "message": {
+                "message_id": {{messageId}},
+                "text": "{{text}}",
+                "chat": { "id": {{chatId}}, "type": "private" },
+                "from": { "id": {{userId}} }
+              }
+            }
+          ]
+        }
+        """;
     }
 }
