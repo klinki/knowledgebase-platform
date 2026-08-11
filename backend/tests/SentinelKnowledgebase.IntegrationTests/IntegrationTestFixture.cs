@@ -295,47 +295,72 @@ internal sealed class FakeContentProcessor : IContentProcessor
 
 internal sealed class FakeTelegramApiHttpClientFactory : IHttpClientFactory
 {
-    private readonly ConcurrentQueue<string> _responses = new();
+    private readonly ConcurrentQueue<FakeTelegramResponse> _responses = new();
+    private readonly ConcurrentQueue<Uri> _requestedUris = new();
 
     public void Reset()
     {
         while (_responses.TryDequeue(out _))
         {
         }
+
+        while (_requestedUris.TryDequeue(out _))
+        {
+        }
     }
 
-    public void EnqueueGetUpdatesResponse(string jsonPayload)
+    public void EnqueueGetUpdatesResponse(
+        string jsonPayload,
+        System.Net.HttpStatusCode statusCode = System.Net.HttpStatusCode.OK)
     {
-        _responses.Enqueue(jsonPayload);
+        _responses.Enqueue(new FakeTelegramResponse(statusCode, jsonPayload));
+    }
+
+    public IReadOnlyList<Uri> GetRequestedUris()
+    {
+        return _requestedUris.ToArray();
     }
 
     public HttpClient CreateClient(string name)
     {
-        return new HttpClient(new QueueMessageHandler(_responses));
+        return new HttpClient(new QueueMessageHandler(_responses, _requestedUris));
     }
 
     private sealed class QueueMessageHandler : HttpMessageHandler
     {
-        private readonly ConcurrentQueue<string> _responses;
+        private readonly ConcurrentQueue<FakeTelegramResponse> _responses;
+        private readonly ConcurrentQueue<Uri> _requestedUris;
 
-        public QueueMessageHandler(ConcurrentQueue<string> responses)
+        public QueueMessageHandler(
+            ConcurrentQueue<FakeTelegramResponse> responses,
+            ConcurrentQueue<Uri> requestedUris)
         {
             _responses = responses;
+            _requestedUris = requestedUris;
         }
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
-            if (!_responses.TryDequeue(out var payload))
+            if (request.RequestUri != null)
             {
-                payload = "{\"ok\":true,\"result\":[]}";
+                _requestedUris.Enqueue(request.RequestUri);
             }
 
-            var response = new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            if (!_responses.TryDequeue(out var queuedResponse))
             {
-                Content = new StringContent(payload)
+                queuedResponse = new FakeTelegramResponse(
+                    System.Net.HttpStatusCode.OK,
+                    "{\"ok\":true,\"result\":[]}");
+            }
+
+            var response = new HttpResponseMessage(queuedResponse.StatusCode)
+            {
+                Content = new StringContent(queuedResponse.Payload)
             };
 
             return Task.FromResult(response);
         }
     }
+
+    private sealed record FakeTelegramResponse(System.Net.HttpStatusCode StatusCode, string Payload);
 }

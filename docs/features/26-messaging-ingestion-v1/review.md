@@ -96,6 +96,8 @@ This review covers the two implementation commits above the feature specificatio
 
 ### F8 — Medium — Required acceptance and regression coverage is missing
 
+**Status:** Resolved in the F8 repair commit. Backend integration coverage now exercises code expiry/invalidity/single use, update filtering, unlinked and post-unlink behavior, multi-user isolation, cursor offsets, API recovery, replay safety, and partial failures; worker tests cover retry and disabled polling; normalizer and Angular state tests cover the remaining unit/UI cases.
+
 - **Evidence:** [Telegram integration tests](../../../backend/tests/SentinelKnowledgebase.IntegrationTests/TelegramIntegrationsControllerTests.cs) cover only a happy-path link/capture flow, endpoint status, and link deactivation, and currently do not compile.
 - **Evidence:** [Settings tests](../../../frontend/src/app/features/settings/settings.component.spec.ts) only exercise pre-existing language preference behavior; Telegram service calls are stubs without assertions.
 - **Impact:** Most of the specification's failure modes can regress without CI detection, including filtering, invalid/expired codes, unlink behavior, multi-user isolation, normalization, duplicate protection, cursor resumption, transient failures, and all Telegram UI states.
@@ -110,7 +112,7 @@ This review covers the two implementation commits above the feature specificatio
 - [x] **F5:** Enforce active binding ownership, single-use linking, and unlink invalidation.
 - [x] **F6:** Normalize Telegram text, URLs, timestamps, and display metadata to the capture contract.
 - [x] **F7:** Implement and test an explicit frontend link-code expiry state.
-- [ ] **F8:** Complete the feature-spec backend, worker, and frontend regression coverage.
+- [x] **F8:** Complete the feature-spec backend, worker, and frontend regression coverage.
 
 ## Baseline Verification
 
