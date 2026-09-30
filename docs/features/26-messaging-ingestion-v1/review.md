@@ -1,5 +1,7 @@
 # Code Review: Messaging Ingestion v1
 
+The latest assessment is [round 2, dated 2026-09-30](#round-2--2026-09-30). The original review below is retained as history; its approval is superseded until the round-2 checklist is complete.
+
 - **Date:** 2026-08-10
 - **Completed:** 2026-08-11
 - **Reviewer:** Codex (GPT-5.6)
@@ -138,3 +140,75 @@ This review assesses the two original implementation commits above the feature s
 - Angular 21 production build: passed under Node.js 24 with pre-existing stylesheet-budget and local LMDB cache warnings.
 - Production Docker Compose configuration: passed.
 - Live Telegram bot/manual-chat scenarios were not run because no production bot token or Telegram chat was placed in scope; the fake Bot API integration suite covers the equivalent automated flows.
+
+## Round 2 — 2026-09-30
+
+- **Reviewer:** Codex (GPT-6).
+- **Target:** `10f0862` on `codex/implement-telegram-bot-connection`, including the original implementation and every round-1 repair.
+- **Specification:** [Messaging Ingestion v1](feature-spec.md).
+- **Verdict:** Request changes. Five additional findings are reproduced below.
+
+### Scope and assumptions
+
+This round rechecks API authentication and ownership, code lifecycle and expiry, PostgreSQL constraints and transactions, polling/cursor recovery, processing dispatch, capture normalization, deployment wiring, and Angular request/timer lifecycle. Findings describe behavior at the target commit; repair status will be updated without rewriting the original evidence.
+
+The single configured deployment bot remains the v1 model. Live bot credentials are not required for the regression tests. Processing dispatch is an at-least-once handoff to the existing Hangfire pipeline: the capture/cursor transaction prevents duplicate captures, but a process failure between queue insertion and recording its job ID can enqueue the same capture again. This review does not claim exactly-once external job dispatch.
+
+### R2-1 — High — An HTTP timeout permanently stops the polling worker
+
+- **Evidence:** [Hosted polling loop](../../../backend/src/SentinelKnowledgebase.Worker/TelegramPollingHostedService.cs) catches every `OperationCanceledException` and exits, regardless of whether the host's stopping token was cancelled.
+- **Reproduction:** Have `PollAndIngestAsync` throw `TaskCanceledException` with an inner `TimeoutException` while the stopping token remains active. The newly parameterized worker test never observes a second poll and fails its bounded retry assertion; the existing HTTP-error variant passes.
+- **Impact:** A normal HTTP timeout disables Telegram ingestion until the worker process restarts, violating transient-error recovery.
+- **Repair:** Exit only for requested host shutdown, retry request timeouts, and test both timeout recovery and cancellation during an active request/cadence delay.
+- **Status:** Open.
+
+### R2-2 — Medium — Entity URLs are changed by prose punctuation trimming
+
+- **Evidence:** [Capture normalizer](../../../backend/src/SentinelKnowledgebase.Application/Services/Telegram/TelegramCaptureNormalizer.cs) applies `TrimTrailingPunctuation` to both regex matches and explicit Telegram entity targets.
+- **Reproduction:** Valid `url`/`text_link` targets ending in `!`, `?`, or `)` are stored without their final character. Three focused entity-target tests fail against the current implementation.
+- **Impact:** Captures can point at a different path or query from the link the user sent. Telegram already supplies exact entity boundaries, so guessing punctuation is inappropriate for those targets.
+- **Repair:** Preserve authoritative entity targets, keep punctuation cleanup for plain-text fallback detection, validate limits/schemes, and cover entity ordering and schemeless domain URLs.
+- **Status:** Open.
+
+### R2-3 — High — A stale cursor discards a legitimate new update sequence
+
+- **Evidence:** [Polling service](../../../backend/src/SentinelKnowledgebase.Application/Services/Telegram/TelegramIntegrationService.cs) always sends the persisted offset and unconditionally skips IDs at or below its checkpoint.
+- **Protocol:** Telegram can choose a new random update ID after at least a week without updates, and retains pending updates for no more than 24 hours. See the official [Update contract](https://core.telegram.org/bots/api#update) and [update delivery contract](https://core.telegram.org/bots/api#getting-updates).
+- **Reproduction:** Seed an eight-day-old checkpoint, return a valid linked private message with a lower ID, and poll. The integration test expects one capture but gets zero; the fresh-checkpoint replay variant passes.
+- **Impact:** An inactive deployment silently ignores legitimate messages when the random sequence restarts below its old checkpoint.
+- **Repair:** Resynchronize an offset older than Telegram's retention window, accept the first update of the new sequence transactionally, and retain fresh-cursor/message-ledger duplicate protection.
+- **Status:** Open.
+
+### R2-4 — Medium — The poller inherits a persistent subscription that can exclude messages
+
+- **Evidence:** [Polling request](../../../backend/src/SentinelKnowledgebase.Application/Services/Telegram/TelegramIntegrationService.cs) omits `allowed_updates`. The official [getUpdates contract](https://core.telegram.org/bots/api#getupdates) states that omission reuses the bot's previous subscription setting.
+- **Reproduction:** The new request-contract test fails because `allowed_updates=["message"]` is absent. A bot previously configured for only callbacks/inline queries will keep that filter even after Sentinel is configured with its token.
+- **Impact:** A deployment can successfully poll yet never receive the private text or link-code messages this feature requires.
+- **Repair:** Explicitly request `message` updates and retain local filtering for unsupported contexts and previously queued update types.
+- **Status:** Open.
+
+### R2-5 — Medium — A late settings response starts a timer after component destruction
+
+- **Evidence:** [Settings status loading](../../../frontend/src/app/features/settings/settings.component.ts) always applies an awaited response and calls `startCountdown`. `ngOnDestroy` clears only the timer that exists at that instant.
+- **Reproduction:** Begin refresh, destroy the component, then resolve the status response with a pending code. The new Angular test observes a new 1,000 ms countdown interval after destruction.
+- **Impact:** Navigating away while a request is in flight leaves a discarded settings component updating until the code expires, potentially for the configured 24-hour maximum TTL.
+- **Repair:** Ignore responses after destruction, avoid later status requests from an initialization/mutation continuation, and verify existing code/expiry/unlink states remain correct.
+- **Status:** Open.
+
+### Round-2 repair checklist
+
+- [ ] **R2-1:** Retry HTTP timeouts and exit polling only for host shutdown.
+- [ ] **R2-2:** Preserve exact Telegram entity URLs while validating the capture contract.
+- [ ] **R2-3:** Recover stale polling cursors without weakening fresh replay protection.
+- [ ] **R2-4:** Explicitly subscribe to message updates.
+- [ ] **R2-5:** Prevent late settings responses from restarting destroyed timers.
+
+### Checks that passed during diagnosis
+
+- PostgreSQL expired-code renewal: replacement is issued successfully and exactly one code remains active. The suspected unique-index ordering failure did not reproduce and is not a finding.
+- Fresh-cursor replay suppression and ordinary HTTP-error retry still pass.
+- The new failing tests cover transitions absent from the original round's successful regression matrix.
+
+### Round-2 final verification
+
+Pending the five individual repairs and the current-master check.
