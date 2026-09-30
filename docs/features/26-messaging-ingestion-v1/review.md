@@ -1,6 +1,6 @@
 # Code Review: Messaging Ingestion v1
 
-The latest assessment is [round 2, dated 2026-09-30](#round-2--2026-09-30). The original review below is retained as history; its approval is superseded until the round-2 checklist is complete.
+The latest assessment is [round 2, dated 2026-09-30](#round-2--2026-09-30). Both review rounds and their repair history are retained below.
 
 - **Date:** 2026-08-10
 - **Completed:** 2026-08-11
@@ -146,7 +146,7 @@ This review assesses the two original implementation commits above the feature s
 - **Reviewer:** Codex (GPT-6).
 - **Target:** `10f0862` on `codex/implement-telegram-bot-connection`, including the original implementation and every round-1 repair.
 - **Specification:** [Messaging Ingestion v1](feature-spec.md).
-- **Verdict:** Request changes. Five additional findings are reproduced below.
+- **Verdict:** Approve after repairs. All five additional findings below were reproduced, fixed individually, and verified.
 
 ### Scope and assumptions
 
@@ -211,4 +211,21 @@ The single configured deployment bot remains the v1 model. Live bot credentials 
 
 ### Round-2 final verification
 
-Pending the five individual repairs and the current-master check.
+- Full .NET solution build: passed under SDK 10.0.401, with pre-existing nullable-analysis warnings.
+- Backend unit/worker tests: 110 passed, including all five timeout/shutdown and 15 normalization cases.
+- PostgreSQL integration tests: 121 passed, including all 18 Telegram cases.
+- Frontend tests: 72 passed across 19 files, including eight settings cases.
+- `npm run build`: passed under supported Node.js 24.21.0. Existing stylesheet-budget and local LMDB cache warnings remain.
+- Actual migration smoke test: all 13 migrations applied to an isolated PostgreSQL 18/pgvector database; no pending EF model changes. A populated upgrade reconciled conflicting owner/chat/code rows and all three active uniqueness constraints rejected duplicates.
+- Production Docker Compose configuration, Prettier for touched TypeScript files, and `git diff --check`: passed.
+- Current-master check on 2026-09-30: fetched `origin/master` at `ce8273d`, which is already the branch merge base. No rebase was required.
+- Live Telegram chat testing remains unperformed; the Bot API response scenarios were exercised with the fake API against real PostgreSQL. The disposable migration database was removed after verification.
+
+### Round-2 commits
+
+- `9f520b7`: initial review and open checklist, committed before implementation repairs.
+- `65a9e9c`: R2-1 timeout/shutdown fix, regression tests, and review update.
+- `2552074`: R2-2 entity URL preservation, regression tests, and review update.
+- `b0f8261`: R2-3 stale-cursor recovery, PostgreSQL tests, and review update.
+- `c11c925`: R2-4 explicit message subscription, request test, and review update.
+- `0d3d186`: R2-5 settings lifecycle guard, navigation tests, and review update.
