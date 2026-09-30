@@ -13,6 +13,64 @@ namespace SentinelKnowledgebase.UnitTests;
 
 public class TelegramCaptureNormalizerTests
 {
+    [Theory]
+    [InlineData("url", "https://example.com/resource!")]
+    [InlineData("text_link", "https://example.com/search?q=what?")]
+    [InlineData("text_link", "https://example.com/resource)")]
+    public void Normalize_AuthoritativeUrlEntity_PreservesExactTarget(string entityType, string url)
+    {
+        var text = entityType == "url" ? url : "read here";
+        var message = CreateMessage(text, entities:
+        [
+            new Dictionary<string, object?>
+            {
+                ["type"] = entityType,
+                ["offset"] = 0,
+                ["length"] = text.Length,
+                ["url"] = url
+            }
+        ]);
+
+        var request = TelegramCaptureNormalizer.Normalize(message, 110, 210, 310, 410, CreateLink(), 8000);
+
+        request.SourceUrl.Should().Be(url);
+    }
+
+    [Theory]
+    [InlineData("example.com/path", "https://example.com/path")]
+    [InlineData("www.example.com/path?q=what?", "https://www.example.com/path?q=what?")]
+    [InlineData("example.com:8080/path", "https://example.com:8080/path")]
+    [InlineData("ftp://example.com/file", "")]
+    [InlineData("javascript:alert(1)", "")]
+    public void Normalize_EntityUrl_UsesAnAbsoluteHttpTargetOrEmpty(string url, string expected)
+    {
+        var message = CreateMessage(url, entities:
+        [
+            new Dictionary<string, object?> { ["type"] = "url", ["offset"] = 0, ["length"] = url.Length }
+        ]);
+
+        var request = TelegramCaptureNormalizer.Normalize(message, 111, 211, 311, 411, CreateLink(), 8000);
+
+        request.SourceUrl.Should().Be(expected);
+        new CaptureRequestValidator().Validate(request).IsValid.Should().BeTrue();
+    }
+
+    [Fact]
+    public void Normalize_InvalidTextLinkRange_IgnoresItsTarget()
+    {
+        var message = CreateMessage("text", entities:
+        [
+            new Dictionary<string, object?>
+            {
+                ["type"] = "text_link", ["offset"] = 5, ["length"] = 4, ["url"] = "https://example.com/invalid"
+            }
+        ]);
+
+        var request = TelegramCaptureNormalizer.Normalize(message, 112, 212, 312, 412, CreateLink(), 8000);
+
+        request.SourceUrl.Should().BeEmpty();
+    }
+
     [Fact]
     public void Normalize_UrlEntityAndTelegramTimestamp_MapsCaptureContract()
     {

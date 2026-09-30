@@ -95,11 +95,11 @@ public static partial class TelegramCaptureNormalizer
         var candidates = GetEntityUrlCandidates(message, text)
             .Concat(GetTextUrlCandidates(text))
             .OrderBy(candidate => candidate.Offset)
-            .ThenBy(candidate => candidate.Priority);
+            .ThenBy(candidate => candidate.IsEntity ? 0 : 1);
 
         foreach (var candidate in candidates)
         {
-            var normalized = NormalizeUrl(candidate.Value);
+            var normalized = NormalizeUrl(candidate);
             if (normalized != null)
             {
                 return normalized;
@@ -120,19 +120,7 @@ public static partial class TelegramCaptureNormalizer
         {
             var type = GetNonEmptyString(entity, "type");
             var offset = GetEntityOffset(entity);
-            if (type == "text_link")
-            {
-                var linkedUrl = GetNonEmptyString(entity, "url");
-                if (linkedUrl != null)
-                {
-                    yield return new UrlCandidate(offset, linkedUrl, Priority: 0);
-                }
-
-                continue;
-            }
-
-            if (type != "url"
-                || !entity.TryGetProperty("length", out var lengthNode)
+            if (!entity.TryGetProperty("length", out var lengthNode)
                 || !lengthNode.TryGetInt32(out var length)
                 || offset < 0
                 || length <= 0
@@ -141,7 +129,23 @@ public static partial class TelegramCaptureNormalizer
                 continue;
             }
 
-            yield return new UrlCandidate(offset, text.Substring(offset, length), Priority: 0);
+            if (type == "text_link")
+            {
+                var linkedUrl = GetNonEmptyString(entity, "url");
+                if (linkedUrl != null)
+                {
+                    yield return new UrlCandidate(offset, linkedUrl, IsEntity: true);
+                }
+
+                continue;
+            }
+
+            if (type != "url")
+            {
+                continue;
+            }
+
+            yield return new UrlCandidate(offset, text.Substring(offset, length), IsEntity: true);
         }
     }
 
@@ -149,21 +153,39 @@ public static partial class TelegramCaptureNormalizer
     {
         foreach (Match match in PlainUrlRegex().Matches(text))
         {
-            yield return new UrlCandidate(match.Index, match.Value, Priority: 1);
+            yield return new UrlCandidate(match.Index, match.Value, IsEntity: false);
         }
     }
 
-    private static string? NormalizeUrl(string candidate)
+    private static string? NormalizeUrl(UrlCandidate candidate)
     {
-        var trimmed = TrimTrailingPunctuation(candidate.Trim());
+        var trimmed = candidate.Value.Trim();
+        if (!candidate.IsEntity)
+        {
+            trimmed = TrimTrailingPunctuation(trimmed);
+        }
+
         if (trimmed.Length == 0 || trimmed.Length > MaxSourceUrlLength)
         {
             return null;
         }
 
-        return Uri.TryCreate(trimmed, UriKind.Absolute, out var uri)
-            && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps)
-                ? trimmed
+        if (Uri.TryCreate(trimmed, UriKind.Absolute, out var uri)
+            && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps))
+        {
+            return trimmed;
+        }
+
+        // Telegram also marks bare domains as URL entities; the capture contract needs an absolute URL.
+        var absoluteUrl = $"https://{trimmed}";
+        return candidate.IsEntity
+            && !trimmed.Contains("://", StringComparison.Ordinal)
+            && absoluteUrl.Length <= MaxSourceUrlLength
+            && Uri.TryCreate(absoluteUrl, UriKind.Absolute, out uri)
+            && uri.HostNameType == UriHostNameType.Dns
+            && uri.Host.Contains('.')
+            && string.IsNullOrEmpty(uri.UserInfo)
+                ? absoluteUrl
                 : null;
     }
 
@@ -225,5 +247,5 @@ public static partial class TelegramCaptureNormalizer
     [GeneratedRegex("https?://[^\\s<>\"']+", RegexOptions.IgnoreCase)]
     private static partial Regex PlainUrlRegex();
 
-    private readonly record struct UrlCandidate(int Offset, string Value, int Priority);
+    private readonly record struct UrlCandidate(int Offset, string Value, bool IsEntity);
 }

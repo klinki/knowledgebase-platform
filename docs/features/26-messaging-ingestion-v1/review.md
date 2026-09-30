@@ -168,7 +168,7 @@ The single configured deployment bot remains the v1 model. Live bot credentials 
 - **Reproduction:** Valid `url`/`text_link` targets ending in `!`, `?`, or `)` are stored without their final character. Three focused entity-target tests fail against the current implementation.
 - **Impact:** Captures can point at a different path or query from the link the user sent. Telegram already supplies exact entity boundaries, so guessing punctuation is inappropriate for those targets.
 - **Repair:** Preserve authoritative entity targets, keep punctuation cleanup for plain-text fallback detection, validate limits/schemes, and cover entity ordering and schemeless domain URLs.
-- **Status:** Open.
+- **Status:** Resolved. Entity targets retain their exact punctuation, plain-text fallback still trims prose punctuation, bare-domain entities gain HTTPS, and invalid ranges/schemes/oversized targets are rejected. All 15 normalizer tests pass.
 
 ### R2-3 — High — A stale cursor discards a legitimate new update sequence
 
@@ -198,7 +198,7 @@ The single configured deployment bot remains the v1 model. Live bot credentials 
 ### Round-2 repair checklist
 
 - [x] **R2-1:** Retry HTTP timeouts and exit polling only for host shutdown.
-- [ ] **R2-2:** Preserve exact Telegram entity URLs while validating the capture contract.
+- [x] **R2-2:** Preserve exact Telegram entity URLs while validating the capture contract.
 - [ ] **R2-3:** Recover stale polling cursors without weakening fresh replay protection.
 - [ ] **R2-4:** Explicitly subscribe to message updates.
 - [ ] **R2-5:** Prevent late settings responses from restarting destroyed timers.
