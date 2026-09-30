@@ -36,7 +36,7 @@ public sealed class TelegramPollingHostedService : BackgroundService
                 var service = scope.ServiceProvider.GetRequiredService<ITelegramIntegrationService>();
                 await service.PollAndIngestAsync(stoppingToken);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
                 break;
             }
@@ -45,7 +45,14 @@ public sealed class TelegramPollingHostedService : BackgroundService
                 _logger.LogWarning(exception, "Telegram polling cycle failed.");
             }
 
-            await Task.Delay(TimeSpan.FromSeconds(_options.PollCadenceSeconds), stoppingToken);
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(_options.PollCadenceSeconds), stoppingToken);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                break;
+            }
         }
     }
 }

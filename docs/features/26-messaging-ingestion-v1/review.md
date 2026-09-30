@@ -160,7 +160,7 @@ The single configured deployment bot remains the v1 model. Live bot credentials 
 - **Reproduction:** Have `PollAndIngestAsync` throw `TaskCanceledException` with an inner `TimeoutException` while the stopping token remains active. The newly parameterized worker test never observes a second poll and fails its bounded retry assertion; the existing HTTP-error variant passes.
 - **Impact:** A normal HTTP timeout disables Telegram ingestion until the worker process restarts, violating transient-error recovery.
 - **Repair:** Exit only for requested host shutdown, retry request timeouts, and test both timeout recovery and cancellation during an active request/cadence delay.
-- **Status:** Open.
+- **Status:** Resolved. Cancellation exits only when the host stopping token is cancelled; request timeouts retry, and cancellation during both polling and cadence completes cleanly. Five worker test cases pass.
 
 ### R2-2 — Medium — Entity URLs are changed by prose punctuation trimming
 
@@ -197,7 +197,7 @@ The single configured deployment bot remains the v1 model. Live bot credentials 
 
 ### Round-2 repair checklist
 
-- [ ] **R2-1:** Retry HTTP timeouts and exit polling only for host shutdown.
+- [x] **R2-1:** Retry HTTP timeouts and exit polling only for host shutdown.
 - [ ] **R2-2:** Preserve exact Telegram entity URLs while validating the capture contract.
 - [ ] **R2-3:** Recover stale polling cursors without weakening fresh replay protection.
 - [ ] **R2-4:** Explicitly subscribe to message updates.
