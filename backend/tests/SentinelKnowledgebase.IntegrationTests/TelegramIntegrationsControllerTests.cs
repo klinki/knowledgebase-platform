@@ -791,6 +791,22 @@ public class TelegramIntegrationsControllerTests
             item => item.OwnerUserId == memberUserId)).Should().Be(1);
     }
 
+    [Fact]
+    public async Task Polling_Request_ExplicitlySubscribesToMessageUpdates()
+    {
+        var fakeTelegramApi = _fixture.GetFakeTelegramApi();
+        fakeTelegramApi.Reset();
+
+        using (var scope = _fixture.CreateScope())
+        {
+            await scope.ServiceProvider.GetRequiredService<ITelegramIntegrationService>()
+                .PollAndIngestAsync(CancellationToken.None);
+        }
+
+        var query = Uri.UnescapeDataString(fakeTelegramApi.GetRequestedUris().Single().Query);
+        query.Should().Contain("allowed_updates=[\"message\"]");
+    }
+
     private async Task AddActiveLinkAsync(Guid ownerUserId, long chatId, long userId)
     {
         await _fixture.ExecuteDbContextAsync(dbContext =>

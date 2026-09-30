@@ -151,7 +151,8 @@ public sealed class TelegramIntegrationService : ITelegramIntegrationService
         // Telegram may restart its update sequence after a week of inactivity. Once its 24-hour
         // retention window has elapsed, an old offset must not confirm or hide a new lower sequence.
         var offsetQuery = IsCheckpointStale(state) ? string.Empty : $"&offset={state.LastProcessedUpdateId + 1}";
-        var endpoint = $"https://api.telegram.org/bot{_options.BotToken}/getUpdates?timeout={_options.PollTimeoutSeconds}&limit={_options.PollLimit}{offsetQuery}";
+        var allowedUpdates = Uri.EscapeDataString("[\"message\"]");
+        var endpoint = $"https://api.telegram.org/bot{_options.BotToken}/getUpdates?timeout={_options.PollTimeoutSeconds}&limit={_options.PollLimit}{offsetQuery}&allowed_updates={allowedUpdates}";
         var httpClient = _httpClientFactory.CreateClient(TelegramIntegrationOptions.HttpClientName);
         using var response = await httpClient.GetAsync(endpoint, cancellationToken);
         response.EnsureSuccessStatusCode();

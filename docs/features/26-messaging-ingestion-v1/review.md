@@ -185,7 +185,7 @@ The single configured deployment bot remains the v1 model. Live bot credentials 
 - **Reproduction:** The new request-contract test fails because `allowed_updates=["message"]` is absent. A bot previously configured for only callbacks/inline queries will keep that filter even after Sentinel is configured with its token.
 - **Impact:** A deployment can successfully poll yet never receive the private text or link-code messages this feature requires.
 - **Repair:** Explicitly request `message` updates and retain local filtering for unsupported contexts and previously queued update types.
-- **Status:** Open.
+- **Status:** Resolved. Every getUpdates request now explicitly sends the JSON message subscription. The request-contract regression and all 18 Telegram integration cases pass, including local unsupported-update filtering.
 
 ### R2-5 — Medium — A late settings response starts a timer after component destruction
 
@@ -200,7 +200,7 @@ The single configured deployment bot remains the v1 model. Live bot credentials 
 - [x] **R2-1:** Retry HTTP timeouts and exit polling only for host shutdown.
 - [x] **R2-2:** Preserve exact Telegram entity URLs while validating the capture contract.
 - [x] **R2-3:** Recover stale polling cursors without weakening fresh replay protection.
-- [ ] **R2-4:** Explicitly subscribe to message updates.
+- [x] **R2-4:** Explicitly subscribe to message updates.
 - [ ] **R2-5:** Prevent late settings responses from restarting destroyed timers.
 
 ### Checks that passed during diagnosis
