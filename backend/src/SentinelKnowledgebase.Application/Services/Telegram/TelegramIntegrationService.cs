@@ -15,6 +15,7 @@ namespace SentinelKnowledgebase.Application.Services.Telegram;
 
 public sealed class TelegramIntegrationService : ITelegramIntegrationService
 {
+    private static readonly TimeSpan UpdateRetention = TimeSpan.FromHours(24);
     private readonly ApplicationDbContext _dbContext;
     private readonly ICaptureService _captureService;
     private readonly ICaptureProcessingAdminService _captureProcessingAdminService;
@@ -143,13 +144,14 @@ public sealed class TelegramIntegrationService : ITelegramIntegrationService
 
         await EnsureIngestionStateAsync(cancellationToken);
         await EnqueuePendingCapturesAsync(cancellationToken);
-        var lastProcessedUpdateId = await _dbContext.TelegramIngestionStates
+        var state = await _dbContext.TelegramIngestionStates
             .AsNoTracking()
-            .Where(item => item.Id == TelegramIngestionState.SingletonId)
-            .Select(item => item.LastProcessedUpdateId)
-            .SingleAsync(cancellationToken);
+            .SingleAsync(item => item.Id == TelegramIngestionState.SingletonId, cancellationToken);
 
-        var endpoint = $"https://api.telegram.org/bot{_options.BotToken}/getUpdates?offset={lastProcessedUpdateId + 1}&timeout={_options.PollTimeoutSeconds}&limit={_options.PollLimit}";
+        // Telegram may restart its update sequence after a week of inactivity. Once its 24-hour
+        // retention window has elapsed, an old offset must not confirm or hide a new lower sequence.
+        var offsetQuery = IsCheckpointStale(state) ? string.Empty : $"&offset={state.LastProcessedUpdateId + 1}";
+        var endpoint = $"https://api.telegram.org/bot{_options.BotToken}/getUpdates?timeout={_options.PollTimeoutSeconds}&limit={_options.PollLimit}{offsetQuery}";
         var httpClient = _httpClientFactory.CreateClient(TelegramIntegrationOptions.HttpClientName);
         using var response = await httpClient.GetAsync(endpoint, cancellationToken);
         response.EnsureSuccessStatusCode();
@@ -186,7 +188,7 @@ public sealed class TelegramIntegrationService : ITelegramIntegrationService
                     """)
                 .SingleAsync(cancellationToken);
 
-            if (updateId <= state.LastProcessedUpdateId)
+            if (updateId <= state.LastProcessedUpdateId && !IsCheckpointStale(state))
             {
                 await transaction.CommitAsync(cancellationToken);
                 return;
@@ -280,6 +282,11 @@ public sealed class TelegramIntegrationService : ITelegramIntegrationService
             VALUES ({{TelegramIngestionState.SingletonId}}, 0, CURRENT_TIMESTAMP)
             ON CONFLICT ("Id") DO NOTHING
             """, cancellationToken);
+    }
+
+    private static bool IsCheckpointStale(TelegramIngestionState state)
+    {
+        return state.UpdatedAt <= DateTimeOffset.UtcNow - UpdateRetention;
     }
 
     private async Task EnqueuePendingCapturesAsync(CancellationToken cancellationToken)

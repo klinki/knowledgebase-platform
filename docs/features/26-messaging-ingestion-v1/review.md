@@ -177,7 +177,7 @@ The single configured deployment bot remains the v1 model. Live bot credentials 
 - **Reproduction:** Seed an eight-day-old checkpoint, return a valid linked private message with a lower ID, and poll. The integration test expects one capture but gets zero; the fresh-checkpoint replay variant passes.
 - **Impact:** An inactive deployment silently ignores legitimate messages when the random sequence restarts below its old checkpoint.
 - **Repair:** Resynchronize an offset older than Telegram's retention window, accept the first update of the new sequence transactionally, and retain fresh-cursor/message-ledger duplicate protection.
-- **Status:** Open.
+- **Status:** Resolved. Checkpoints older than the 24-hour update-retention window omit the offset and accept a recovered sequence under the cursor lock. Three PostgreSQL cases cover fresh suppression, two-day/eight-day recovery, replay in a new scope, and subsequent offset resumption.
 
 ### R2-4 — Medium — The poller inherits a persistent subscription that can exclude messages
 
@@ -199,7 +199,7 @@ The single configured deployment bot remains the v1 model. Live bot credentials 
 
 - [x] **R2-1:** Retry HTTP timeouts and exit polling only for host shutdown.
 - [x] **R2-2:** Preserve exact Telegram entity URLs while validating the capture contract.
-- [ ] **R2-3:** Recover stale polling cursors without weakening fresh replay protection.
+- [x] **R2-3:** Recover stale polling cursors without weakening fresh replay protection.
 - [ ] **R2-4:** Explicitly subscribe to message updates.
 - [ ] **R2-5:** Prevent late settings responses from restarting destroyed timers.
 

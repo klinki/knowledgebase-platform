@@ -690,6 +690,68 @@ public class TelegramIntegrationsControllerTests
         requestedUris[1].Query.Should().Contain($"offset={updateId + 1}");
     }
 
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(2, true)]
+    [InlineData(8, true)]
+    public async Task Polling_LowerUpdateId_RebasesOnlyAfterTelegramIdleWindow(int idleDays, bool isStale)
+    {
+        var fakeTelegramApi = _fixture.GetFakeTelegramApi();
+        fakeTelegramApi.Reset();
+        var member = await _fixture.CreateMemberClientAsync();
+        using var client = member.Client;
+        var ownerUserId = await _fixture.GetUserIdByEmailAsync(member.Email);
+        var updateId = _fixture.ReserveTelegramUpdateIds(2);
+        var chatId = updateId + 100000;
+        await AddActiveLinkAsync(ownerUserId, chatId, chatId);
+        await _fixture.ExecuteDbContextAsync(async dbContext =>
+        {
+            var state = await dbContext.TelegramIngestionStates.FindAsync(TelegramIngestionState.SingletonId);
+            if (state == null)
+            {
+                state = new TelegramIngestionState { Id = TelegramIngestionState.SingletonId };
+                dbContext.TelegramIngestionStates.Add(state);
+            }
+
+            state.LastProcessedUpdateId = updateId + 1;
+            state.UpdatedAt = DateTimeOffset.UtcNow.AddDays(-idleDays);
+        });
+        fakeTelegramApi.EnqueueGetUpdatesResponse(CreateMessageUpdate(updateId, 121, chatId, chatId, "new sequence"));
+
+        using (var scope = _fixture.CreateScope())
+        {
+            await scope.ServiceProvider.GetRequiredService<ITelegramIntegrationService>()
+                .PollAndIngestAsync(CancellationToken.None);
+        }
+
+        var initialQuery = fakeTelegramApi.GetRequestedUris().Single().Query;
+        if (isStale)
+        {
+            initialQuery.Should().NotContain("offset=");
+        }
+        else
+        {
+            initialQuery.Should().Contain($"offset={updateId + 2}");
+        }
+
+        // Replay in a fresh service scope, then ensure subsequent polling uses the recovered checkpoint.
+        fakeTelegramApi.EnqueueGetUpdatesResponse(CreateMessageUpdate(updateId, 121, chatId, chatId, "new sequence"));
+        using (var scope = _fixture.CreateScope())
+        {
+            await scope.ServiceProvider.GetRequiredService<ITelegramIntegrationService>()
+                .PollAndIngestAsync(CancellationToken.None);
+        }
+
+        var resumedQuery = fakeTelegramApi.GetRequestedUris()[1].Query;
+        resumedQuery.Should().Contain($"offset={(isStale ? updateId + 1 : updateId + 2)}");
+
+        using var assertScope = _fixture.CreateScope();
+        var dbContext = assertScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        (await dbContext.RawCaptures.CountAsync(item => item.OwnerUserId == ownerUserId)).Should().Be(isStale ? 1 : 0);
+        var currentState = await dbContext.TelegramIngestionStates.SingleAsync();
+        currentState.LastProcessedUpdateId.Should().Be(isStale ? updateId : updateId + 1);
+    }
+
     [Fact]
     public async Task Polling_TransientTelegramApiFailure_RetriesWithoutDuplicateCapture()
     {
