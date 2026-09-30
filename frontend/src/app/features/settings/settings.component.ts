@@ -1,4 +1,4 @@
-import { Component, OnDestroy, OnInit, inject, signal } from '@angular/core';
+import { Component, DestroyRef, OnDestroy, OnInit, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 
@@ -18,6 +18,7 @@ import {
 })
 export class SettingsComponent implements OnInit, OnDestroy {
   private readonly authService = inject(AuthService);
+  private readonly destroyRef = inject(DestroyRef);
   private countdownTimer: ReturnType<typeof setInterval> | null = null;
 
   loading = signal(true);
@@ -135,11 +136,19 @@ export class SettingsComponent implements OnInit, OnDestroy {
   }
 
   private async loadTelegramStatus(): Promise<void> {
+    if (this.destroyRef.destroyed) {
+      return;
+    }
+
     this.telegramLoading.set(true);
     this.telegramError.set(null);
 
     try {
       const status = await this.authService.getTelegramStatus();
+      if (this.destroyRef.destroyed) {
+        return;
+      }
+
       this.telegramStatus.set(status);
       this.startCountdown(status);
     } catch {

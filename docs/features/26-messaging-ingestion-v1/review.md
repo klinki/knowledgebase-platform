@@ -193,7 +193,7 @@ The single configured deployment bot remains the v1 model. Live bot credentials 
 - **Reproduction:** Begin refresh, destroy the component, then resolve the status response with a pending code. The new Angular test observes a new 1,000 ms countdown interval after destruction.
 - **Impact:** Navigating away while a request is in flight leaves a discarded settings component updating until the code expires, potentially for the configured 24-hour maximum TTL.
 - **Repair:** Ignore responses after destruction, avoid later status requests from an initialization/mutation continuation, and verify existing code/expiry/unlink states remain correct.
-- **Status:** Open.
+- **Status:** Resolved. DestroyRef guards both starting status requests and applying awaited responses. Navigation no longer restarts a countdown or triggers a later status refresh after link/unlink completion; the existing visible state tests remain green.
 
 ### Round-2 repair checklist
 
@@ -201,7 +201,7 @@ The single configured deployment bot remains the v1 model. Live bot credentials 
 - [x] **R2-2:** Preserve exact Telegram entity URLs while validating the capture contract.
 - [x] **R2-3:** Recover stale polling cursors without weakening fresh replay protection.
 - [x] **R2-4:** Explicitly subscribe to message updates.
-- [ ] **R2-5:** Prevent late settings responses from restarting destroyed timers.
+- [x] **R2-5:** Prevent late settings responses from restarting destroyed timers.
 
 ### Checks that passed during diagnosis
 

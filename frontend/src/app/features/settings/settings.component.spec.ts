@@ -5,11 +5,13 @@ import {
   AuthService,
   TelegramLinkStatus,
   UpdateUserLanguagePreferencesRequest,
+  UserLanguagePreferences,
 } from '../../core/services/auth.service';
 import { SettingsComponent } from './settings.component';
 
 describe('SettingsComponent', () => {
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.useRealTimers();
   });
 
@@ -103,6 +105,78 @@ describe('SettingsComponent', () => {
     expect(pageText(fixture)).not.toContain('Expires in 0s.');
     expect(clearIntervalSpy).toHaveBeenCalled();
   });
+
+  it('does not restart a countdown when a status request finishes after navigation', async () => {
+    const authServiceStub = createAuthServiceStub();
+    const fixture = await createComponent(authServiceStub);
+    let resolveStatus!: (status: TelegramLinkStatus) => void;
+    authServiceStub.getTelegramStatus.mockReturnValueOnce(
+      new Promise<TelegramLinkStatus>((resolve) => {
+        resolveStatus = resolve;
+      }),
+    );
+    const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
+
+    const refresh = fixture.componentInstance.refreshTelegramStatus();
+    fixture.destroy();
+    resolveStatus({
+      isLinked: false,
+      pendingCode: { code: 'SNT-LATE', expiresAt: new Date(Date.now() + 60_000).toISOString() },
+    });
+    await refresh;
+
+    expect(setIntervalSpy.mock.calls.filter((call) => call[1] === 1000)).toHaveLength(0);
+    setIntervalSpy.mockRestore();
+  });
+
+  it.each(['issue', 'unlink'])(
+    'does not refresh status after a late %s response following navigation',
+    async (operation) => {
+      const authServiceStub = createAuthServiceStub();
+      const fixture = await createComponent(authServiceStub);
+      let resolveMutation!: (value: unknown) => void;
+      const mutation = new Promise((resolve) => {
+        resolveMutation = resolve;
+      });
+      if (operation === 'issue') {
+        authServiceStub.issueTelegramLinkCode.mockReturnValueOnce(mutation);
+      } else {
+        authServiceStub.unlinkTelegram.mockReturnValueOnce(mutation);
+      }
+
+      const completion =
+        operation === 'issue'
+          ? fixture.componentInstance.issueTelegramCode()
+          : fixture.componentInstance.unlinkTelegram();
+      fixture.destroy();
+      resolveMutation(undefined);
+      await completion;
+
+      expect(authServiceStub.getTelegramStatus).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('does not request Telegram status when initialization completes after navigation', async () => {
+    const authServiceStub = createAuthServiceStub();
+    let resolvePreferences!: (preferences: UserLanguagePreferences) => void;
+    authServiceStub.getPreferences.mockReturnValueOnce(
+      new Promise<UserLanguagePreferences>((resolve) => {
+        resolvePreferences = resolve;
+      }),
+    );
+    const fixture = await createComponent(authServiceStub, false);
+    await vi.waitFor(() => expect(authServiceStub.getPreferences).toHaveBeenCalledOnce());
+
+    fixture.destroy();
+    resolvePreferences({
+      defaultLanguageCode: 'en',
+      preservedLanguageCodes: [],
+      supportedLanguages: supportedLanguages(),
+    });
+    await vi.waitFor(() => expect(fixture.componentInstance.loading()).toBe(false));
+
+    expect(authServiceStub.getTelegramStatus).not.toHaveBeenCalled();
+  });
 });
 
 function createAuthServiceStub(initialTelegramStatus: TelegramLinkStatus = { isLinked: false }) {
@@ -150,6 +224,7 @@ function createAuthServiceStub(initialTelegramStatus: TelegramLinkStatus = { isL
 
 async function createComponent(
   authServiceStub: ReturnType<typeof createAuthServiceStub>,
+  waitForStable = true,
 ): Promise<ComponentFixture<SettingsComponent>> {
   await TestBed.configureTestingModule({
     imports: [SettingsComponent],
@@ -162,7 +237,9 @@ async function createComponent(
   }).compileComponents();
 
   const fixture = TestBed.createComponent(SettingsComponent);
-  await fixture.whenStable();
+  if (waitForStable) {
+    await fixture.whenStable();
+  }
   return fixture;
 }
 
