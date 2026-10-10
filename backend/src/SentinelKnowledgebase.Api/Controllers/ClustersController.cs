@@ -96,16 +96,14 @@ public class ClustersController : ControllerBase
 
     [HttpPost("rebuild")]
     [ProducesResponseType(typeof(ClusterRebuildAcceptedDto), StatusCodes.Status202Accepted)]
-    public IActionResult RebuildClusters()
+    public async Task<IActionResult> RebuildClusters([FromQuery] bool force = false)
     {
         if (!User.TryGetUserId(out var userId))
         {
             return Unauthorized();
         }
 
-        var jobId = _backgroundJobClient.Create(
-            Job.FromExpression<IInsightClusteringService>(service => service.RebuildOwnerClustersAsync(userId)),
-            new EnqueuedState(HangfireQueues.Clustering));
+        var jobId = await _insightClusteringService.RequestOwnerUpdateAsync(userId, force);
         _logger.LogInformation(
             "Cluster rebuild requested for owner {OwnerUserId}; Hangfire job {JobId} enqueued on {QueueName}",
             userId,

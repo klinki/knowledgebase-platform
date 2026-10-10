@@ -15,6 +15,21 @@ public class MonitoringService : IMonitoringService
     private readonly Counter<long> _aiOutputTokensCounter = Meter.CreateCounter<long>("ai.tokens.output");
     private readonly Counter<long> _aiTotalTokensCounter = Meter.CreateCounter<long>("ai.tokens.total");
     private readonly Histogram<double> _embeddingGenerationLatencyHistogram = Meter.CreateHistogram<double>("ai.embedding.generation.duration.ms");
+    private readonly Counter<long> _clusteringComparisons = Meter.CreateCounter<long>("clustering.comparisons.count");
+    private readonly Counter<long> _clusteringUpdates = Meter.CreateCounter<long>("clustering.updates.count");
+    private readonly Histogram<double> _clusteringDuration = Meter.CreateHistogram<double>("clustering.duration.ms");
+    private readonly Histogram<double> _clusteringLag = Meter.CreateHistogram<double>("clustering.update.lag.ms");
+    private readonly Counter<long> _clusterMetadata = Meter.CreateCounter<long>("clustering.metadata.count");
+
+    public void RecordClusteringUpdate(long comparisons, bool fullBuild, string outcome, double durationMilliseconds, double lagMilliseconds)
+    {
+        _clusteringComparisons.Add(comparisons);
+        _clusteringUpdates.Add(1, new KeyValuePair<string, object?>("outcome", outcome), new("full_build", fullBuild));
+        _clusteringDuration.Record(durationMilliseconds);
+        _clusteringLag.Record(Math.Max(0, lagMilliseconds));
+    }
+
+    public void RecordClusterMetadata(string outcome) => _clusterMetadata.Add(1, new KeyValuePair<string, object?>("outcome", outcome));
 
     public void IncrementProcessedCaptures()
     {

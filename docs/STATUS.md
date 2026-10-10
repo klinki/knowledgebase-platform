@@ -2,6 +2,8 @@
 
 ## Current Milestones
 
+- [x] Processing and Clustering Reliability (Ref: [implementation plan](features/27-processing-and-clustering-reliability/implementation-plan.md))
+
 - [x] Backend Core [100%]
 - [x] Browser Extension [100%]
 - [x] Observability [100%]

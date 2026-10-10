@@ -309,7 +309,7 @@ public class ImportCliHttpFlowTests
 
         exitCode.Should().Be(0);
         handler.Logs.Should().ContainSingle(log => log.Method == "POST" && log.Path == "/api/v1/capture/bulk");
-        handler.Logs.Should().ContainSingle(log => log.Method == "POST" && log.Path == "/api/v1/clusters/rebuild");
+        handler.Logs.Should().NotContain(log => log.Method == "POST" && log.Path == "/api/v1/clusters/rebuild");
         output.ToString().Should().Contain("Filtered placeholders skipped: 0");
         output.ToString().Should().Contain("Successfully submitted captures: 1");
         error.ToString().Should().BeEmpty();

@@ -1,0 +1,90 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg18
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: e2e-only-password
+      POSTGRES_DB: sentinel_e2e
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  migrator:
+    build:
+      context: ../backend
+      dockerfile: Dockerfile.migrator
+    command: ["--connection", "Host=postgres;Database=sentinel_e2e;Username=postgres;Password=e2e-only-password"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  ai-stub:
+    image: node:24-alpine
+    command: ["node", "/stub/ai-stub.mjs"]
+    volumes:
+      - ./tests/ai-stub.mjs:/stub/ai-stub.mjs:ro
+    ports:
+      - "127.0.0.1:${E2E_AI_PORT}:9000"
+
+  api:
+    build:
+      context: ../backend
+      dockerfile: Dockerfile
+    environment: &application-environment
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_URLS: http://+:5000
+      ConnectionStrings__DefaultConnection: Host=postgres;Database=sentinel_e2e;Username=postgres;Password=e2e-only-password
+      Authentication__JwtSigningKey: e2e-only-signing-key-e2e-only-signing-key
+      Authentication__BootstrapAdminEmail: admin@sentinel.test
+      Authentication__BootstrapAdminPassword: Validation1234!
+      Authentication__BootstrapAdminDisplayName: E2E Admin
+      Authentication__FrontendUrl: http://127.0.0.1:${E2E_WEB_PORT}
+      OpenAI__ApiKey: e2e-local-stub
+      OpenAI__ChatCompletionsUrl: http://ai-stub:9000/v1/chat/completions
+      OpenAI__EmbeddingsUrl: http://ai-stub:9000/v1/embeddings
+      Clustering__BatchWindowSeconds: "0"
+      Hangfire__RetryAttempts: "1"
+      Telegram__BotToken: ""
+    depends_on:
+      migrator:
+        condition: service_completed_successfully
+
+  worker-ingest:
+    build:
+      context: ../backend
+      dockerfile: Dockerfile.worker
+    environment:
+      <<: *application-environment
+      DOTNET_ENVIRONMENT: Development
+      Hangfire__Queues__0: default
+    depends_on:
+      api:
+        condition: service_started
+
+  worker-clustering:
+    build:
+      context: ../backend
+      dockerfile: Dockerfile.worker
+    environment:
+      <<: *application-environment
+      DOTNET_ENVIRONMENT: Development
+      Hangfire__Queues__0: clustering
+    depends_on:
+      api:
+        condition: service_started
+
+  frontend:
+    build:
+      context: ../frontend
+
+  web:
+    image: caddy:2.10-alpine
+    ports:
+      - "127.0.0.1:${E2E_WEB_PORT}:80"
+    volumes:
+      - ./tests/e2e.Caddyfile:/etc/caddy/Caddyfile:ro
+    depends_on:
+      - api
+      - frontend

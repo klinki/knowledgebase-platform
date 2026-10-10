@@ -9,7 +9,7 @@ async function mockAuthenticatedSession(page: import('@playwright/test').Page) {
     role: 'member',
   };
 
-  await page.route('**/api/auth/me', async route => {
+  await page.route('**/api/auth/me', async (route) => {
     if (authenticated) {
       await route.fulfill({ json: user });
       return;
@@ -18,12 +18,12 @@ async function mockAuthenticatedSession(page: import('@playwright/test').Page) {
     await route.fulfill({ status: 401, body: '' });
   });
 
-  await page.route('**/api/auth/login', async route => {
+  await page.route('**/api/auth/login', async (route) => {
     authenticated = true;
     await route.fulfill({ json: user });
   });
 
-  await page.route('**/api/v1/dashboard/overview', async route => {
+  await page.route('**/api/v1/dashboard/overview', async (route) => {
     await route.fulfill({
       json: {
         recentCaptures: [
@@ -35,7 +35,7 @@ async function mockAuthenticatedSession(page: import('@playwright/test').Page) {
             status: 'Completed',
             tags: ['ai', 'research'],
             summary: null,
-            similarity: null
+            similarity: null,
           },
           {
             id: '2',
@@ -45,7 +45,7 @@ async function mockAuthenticatedSession(page: import('@playwright/test').Page) {
             status: 'Pending',
             tags: ['angular'],
             summary: null,
-            similarity: null
+            similarity: null,
           },
           {
             id: '3',
@@ -55,8 +55,8 @@ async function mockAuthenticatedSession(page: import('@playwright/test').Page) {
             status: 'Completed',
             tags: ['testing'],
             summary: null,
-            similarity: null
-          }
+            similarity: null,
+          },
         ],
         topicClusters: [
           {
@@ -72,34 +72,34 @@ async function mockAuthenticatedSession(page: import('@playwright/test').Page) {
                 processedInsightId: 'insight-1',
                 title: 'DeepSeek-V3 Technical Report',
                 summary: 'A focused summary of the DeepSeek technical report.',
-                sourceUrl: 'https://example.com/deepseek'
-              }
+                sourceUrl: 'https://example.com/deepseek',
+              },
             ],
-            suggestedLabel: { category: 'Topic', value: 'AI Infrastructure' }
-          }
+            suggestedLabel: { category: 'Topic', value: 'AI Infrastructure' },
+          },
         ],
         topTags: [
           { id: 'tag-1', name: 'ai', count: 3, lastUsedAt: '2026-03-01T12:00:00Z' },
-          { id: 'tag-2', name: 'angular', count: 2, lastUsedAt: '2026-02-28T12:00:00Z' }
+          { id: 'tag-2', name: 'angular', count: 2, lastUsedAt: '2026-02-28T12:00:00Z' },
         ],
         stats: {
           totalCaptures: 3,
-          activeTags: 2
-        }
-      }
+          activeTags: 2,
+        },
+      },
     });
   });
 
-  await page.route('**/api/v1/tags', async route => {
+  await page.route('**/api/v1/tags', async (route) => {
     await route.fulfill({
       json: [
         { id: 'tag-1', name: 'ai', count: 3, lastUsedAt: '2026-03-01T12:00:00Z' },
-        { id: 'tag-2', name: 'angular', count: 2, lastUsedAt: '2026-02-28T12:00:00Z' }
-      ]
+        { id: 'tag-2', name: 'angular', count: 2, lastUsedAt: '2026-02-28T12:00:00Z' },
+      ],
     });
   });
 
-  await page.route('**/api/v1/clusters/topic-1', async route => {
+  await page.route('**/api/v1/clusters/topic-1?**', async (route) => {
     await route.fulfill({
       json: {
         id: 'topic-1',
@@ -119,10 +119,10 @@ async function mockAuthenticatedSession(page: import('@playwright/test').Page) {
             rank: 1,
             similarityToCentroid: 0.98,
             tags: ['ai', 'research'],
-            labels: []
-          }
-        ]
-      }
+            labels: [],
+          },
+        ],
+      },
     });
   });
 }
@@ -131,50 +131,25 @@ test.describe('Dashboard and Search', () => {
   test.beforeEach(async ({ page }) => {
     await mockAuthenticatedSession(page);
 
-    // Mock the Semantic Search API
-    await page.route('**/api/v1/search/semantic', async route => {
-      const postData = route.request().postDataJSON();
-      const query = postData?.query || '';
-
-      if (query.includes('NonExistent')) {
-        await route.fulfill({ json: [] });
-      } else if (query.includes('DeepSeek')) {
-        await route.fulfill({ json: [{ 
-          id: '1', 
-          title: 'DeepSeek-V3 Technical Report', 
-          sourceUrl: 'https://example.com/deepseek',
-          summary: 'A focused summary of the DeepSeek technical report.',
-          similarity: 0.98,
-          tags: ['ai', 'research']
-        }] });
-      } else {
-        await route.fulfill({ json: [
-          {
-            id: '1',
-            title: 'DeepSeek-V3 Technical Report',
-            sourceUrl: 'https://example.com/deepseek',
-            summary: 'A focused summary of the DeepSeek technical report.',
-            similarity: 0.98,
-            tags: ['ai', 'research']
-          },
-          {
-            id: '2',
-            title: 'Angular Signals Guide',
-            sourceUrl: 'https://example.com/signals',
-            summary: 'Patterns for Angular signals.',
-            similarity: 0.84,
-            tags: ['angular']
-          },
-          {
-            id: '3',
-            title: 'Playwright Mocking',
-            sourceUrl: 'https://example.com/mocking',
-            summary: 'Testing with Playwright route mocks.',
-            similarity: 0.81,
-            tags: ['testing']
-          }
-        ] });
-      }
+    await page.route('**/api/v1/labels', (route) => route.fulfill({ json: [] }));
+    await page.route('**/api/v1/search', async (route) => {
+      const query = route.request().postDataJSON()?.query ?? '';
+      const items = query.includes('NonExistent')
+        ? []
+        : [
+            {
+              id: 'insight-1',
+              captureId: '1',
+              title: 'DeepSeek-V3 Technical Report',
+              sourceUrl: 'https://example.com/deepseek',
+              summary: 'A focused summary.',
+              processedAt: '2026-03-01T12:00:00Z',
+              similarity: 0.98,
+              tags: ['ai'],
+              labels: [],
+            },
+          ];
+      await route.fulfill({ json: { items, totalCount: items.length, page: 1, pageSize: 20 } });
     });
 
     // Perform login before each dashboard test
@@ -190,48 +165,48 @@ test.describe('Dashboard and Search', () => {
     await expect(items).toHaveCount(3);
   });
 
-  test('should filter items via search bar', async ({ page }) => {
-    const searchInput = page.locator('.search-input');
-    await searchInput.fill('DeepSeek');
-    
-    const items = page.locator('.knowledge-item');
-    await expect(items).toHaveCount(1);
-    await expect(items.first()).toContainText('DeepSeek-V3');
+  test('should search from the dedicated search page', async ({ page }) => {
+    await page.getByRole('link', { name: 'Open search', exact: true }).click();
+    await expect(page).toHaveURL(/\/search/);
+    await page.locator('#search-query').fill('DeepSeek');
+    await page.getByRole('button', { name: 'Search', exact: true }).click();
+    await expect(page.locator('.result-card')).toHaveCount(1);
+    await expect(page.locator('.result-card')).toContainText('DeepSeek-V3');
   });
 
-
-  test('should keep search results on the dashboard route', async ({ page }) => {
-    const searchInput = page.locator('.search-input');
-    await searchInput.fill('DeepSeek');
-
-    const searchResultCards = page.locator('.search-result-card');
-    await expect(searchResultCards).toHaveCount(1);
-    await expect(page.locator('a.knowledge-item')).toHaveCount(0);
-
-    await searchResultCards.first().click();
-    await expect(page).toHaveURL(/.*dashboard/);
+  test('should link search results to their capture detail', async ({ page }) => {
+    await page.goto('/search');
+    await page.locator('#search-query').fill('DeepSeek');
+    await page.getByRole('button', { name: 'Search', exact: true }).click();
+    await expect(page.locator('.result-card')).toHaveCount(1);
+    await expect(page.locator('.result-card')).toHaveAttribute('href', '/captures/1');
+    await page.locator('.result-card').click();
+    await expect(page).toHaveURL(/\/captures\/1$/);
   });
 
-  test('should show empty state when no results found', async ({ page }) => {
-    const searchInput = page.locator('.search-input');
-    await searchInput.fill('NonExistentItemXYZ');
-    
-    await expect(page.locator('.empty-state')).toBeVisible();
-    await expect(page.locator('.empty-state')).toContainText('No knowledge items found');
+  test('should show empty search results', async ({ page }) => {
+    await page.goto('/search');
+    await page.locator('#search-query').fill('NonExistentItemXYZ');
+    await page.getByRole('button', { name: 'Search', exact: true }).click();
+    await expect(page.locator('.result-card')).toHaveCount(0);
+    await expect(page.locator('.empty-state')).toContainText('No');
   });
 
   test('should show dashboard error state when overview loading fails', async ({ page }) => {
-    await page.route('**/api/v1/dashboard/overview', async route => {
+    await page.route('**/api/v1/dashboard/overview', async (route) => {
       await route.fulfill({ status: 500, body: '' });
     });
 
     await page.reload();
 
-    await expect(page.locator('.search-error')).toContainText('Dashboard data could not be loaded.');
-    await expect(page.locator('.list-section .empty-state')).toContainText('No captures have been saved yet.');
+    await expect(page.locator('.list-section .empty-state')).toContainText(
+      'Dashboard data could not be loaded.',
+    );
   });
 
-  test('should navigate from the dashboard topics section to a topic detail page', async ({ page }) => {
+  test('should navigate from the dashboard topics section to a topic detail page', async ({
+    page,
+  }) => {
     await expect(page.locator('.topics-section')).toContainText('AI Infrastructure');
     await page.click('.topic-title-link');
 
@@ -241,7 +216,7 @@ test.describe('Dashboard and Search', () => {
   });
 
   test('should show an empty topics state when no clusters are available', async ({ page }) => {
-    await page.route('**/api/v1/dashboard/overview', async route => {
+    await page.route('**/api/v1/dashboard/overview', async (route) => {
       await route.fulfill({
         json: {
           recentCaptures: [],
@@ -249,15 +224,17 @@ test.describe('Dashboard and Search', () => {
           topTags: [],
           stats: {
             totalCaptures: 0,
-            activeTags: 0
-          }
-        }
+            activeTags: 0,
+          },
+        },
       });
     });
 
     await page.reload();
 
-    await expect(page.locator('.topics-section .empty-state')).toContainText('No topic groups available yet.');
+    await expect(page.locator('.topics-section .empty-state')).toContainText(
+      'No topic groups available yet.',
+    );
   });
 
   test('should navigate to tags page via sidebar', async ({ page }) => {
@@ -267,14 +244,14 @@ test.describe('Dashboard and Search', () => {
   });
 
   test('should show empty and error states on the tags page', async ({ page }) => {
-    await page.route('**/api/v1/tags', async route => {
+    await page.route('**/api/v1/tags', async (route) => {
       await route.fulfill({ json: [] });
     });
 
     await page.click('a[routerLink="/tags"]');
     await expect(page.locator('.empty-state')).toContainText('No tags yet.');
 
-    await page.route('**/api/v1/tags', async route => {
+    await page.route('**/api/v1/tags', async (route) => {
       await route.fulfill({ status: 500, body: '' });
     });
 

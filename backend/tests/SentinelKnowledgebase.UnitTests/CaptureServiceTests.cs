@@ -591,11 +591,9 @@ public class CaptureServiceTests
                 insight.LabelAssignments.Count == 1 &&
                 insight.LabelAssignments[0].LabelCategoryId == category.Id &&
                 insight.LabelAssignments[0].LabelValueId == value.Id));
-        _backgroundJobClient.Received(1).Create(
-            Arg.Is<Job>(job =>
-                job.Type == typeof(IInsightClusteringService) &&
-                job.Method.Name == nameof(IInsightClusteringService.RebuildOwnerClustersAsync)),
-            Arg.Is<IState>(state => IsClusteringQueueState(state)));
+        // The database commit records a durable revision; no per-capture cluster job is created.
+        _backgroundJobClient.DidNotReceive().Create(
+            Arg.Is<Job>(job => job.Type == typeof(IInsightClusteringService)), Arg.Any<IState>());
     }
 
     [Fact]

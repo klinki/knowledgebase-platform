@@ -376,23 +376,7 @@ public class RawCaptureRepository : IRawCaptureRepository
     
     public async Task DeleteAsync(Guid id, Guid ownerUserId)
     {
-        var deletedAt = DateTime.UtcNow;
-        var deletedCaptureCount = await _context.RawCaptures
-            .Where(capture => capture.Id == id && capture.OwnerUserId == ownerUserId)
-            .ExecuteUpdateAsync(setters => setters
-                .SetProperty(capture => capture.IsDeleted, true)
-                .SetProperty(capture => capture.DeletedAt, deletedAt));
-
-        if (deletedCaptureCount == 0)
-        {
-            return;
-        }
-
-        await _context.ProcessedInsights
-            .Where(insight => insight.RawCaptureId == id && insight.OwnerUserId == ownerUserId)
-            .ExecuteUpdateAsync(setters => setters
-                .SetProperty(insight => insight.IsDeleted, true)
-                .SetProperty(insight => insight.DeletedAt, deletedAt));
+        await DeleteByIdsAsync(ownerUserId, [id]);
     }
 
     public async Task<int> DeleteByIdsAsync(Guid ownerUserId, IReadOnlyCollection<Guid> ids)
@@ -403,17 +387,24 @@ public class RawCaptureRepository : IRawCaptureRepository
         }
 
         var deletedAt = DateTime.UtcNow;
+        await using var transaction = _context.Database.CurrentTransaction == null
+            ? await _context.Database.BeginTransactionAsync() : null;
         var deletedCaptureCount = await _context.RawCaptures
             .Where(capture => capture.OwnerUserId == ownerUserId && ids.Contains(capture.Id))
             .ExecuteUpdateAsync(setters => setters
                 .SetProperty(capture => capture.IsDeleted, true)
                 .SetProperty(capture => capture.DeletedAt, deletedAt));
 
-        await _context.ProcessedInsights
+        var deletedInsights = await _context.ProcessedInsights
             .Where(insight => insight.OwnerUserId == ownerUserId && ids.Contains(insight.RawCaptureId))
             .ExecuteUpdateAsync(setters => setters
                 .SetProperty(insight => insight.IsDeleted, true)
                 .SetProperty(insight => insight.DeletedAt, deletedAt));
+
+        if (deletedInsights > 0)
+            await _context.MarkClusteringDirtyAsync(ownerUserId);
+        if (transaction != null)
+            await transaction.CommitAsync();
 
         return deletedCaptureCount;
     }

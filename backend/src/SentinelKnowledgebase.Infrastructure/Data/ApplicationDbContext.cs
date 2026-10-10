@@ -1,16 +1,24 @@
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using SentinelKnowledgebase.Domain.Entities;
 using SentinelKnowledgebase.Domain.Enums;
 using SentinelKnowledgebase.Infrastructure.Authentication;
+using SentinelKnowledgebase.Infrastructure.Clustering;
 
 namespace SentinelKnowledgebase.Infrastructure.Data;
 
 public class ApplicationDbContext : IdentityDbContext<ApplicationUser, IdentityRole<Guid>, Guid>
 {
-    public ApplicationDbContext(DbContextOptions<ApplicationDbContext> options) : base(options)
+    private readonly TimeProvider _clock;
+    private readonly ClusteringOptions _clusteringOptions;
+
+    public ApplicationDbContext(DbContextOptions<ApplicationDbContext> options,
+        TimeProvider? clock = null, IOptions<ClusteringOptions>? clusteringOptions = null) : base(options)
     {
+        _clock = clock ?? TimeProvider.System;
+        _clusteringOptions = clusteringOptions?.Value ?? new ClusteringOptions();
     }
     
     public DbSet<RawCapture> RawCaptures { get; set; }
@@ -23,6 +31,9 @@ public class ApplicationDbContext : IdentityDbContext<ApplicationUser, IdentityR
     public DbSet<EmbeddingVector> EmbeddingVectors { get; set; }
     public DbSet<InsightCluster> InsightClusters { get; set; }
     public DbSet<InsightClusterMembership> InsightClusterMemberships { get; set; }
+    public DbSet<OwnerClusteringState> OwnerClusteringStates { get; set; }
+    public DbSet<ClusteringInputNode> ClusteringInputNodes { get; set; }
+    public DbSet<ClusteringNeighbor> ClusteringNeighbors { get; set; }
     public DbSet<CaptureProcessingControl> CaptureProcessingControls { get; set; }
     public DbSet<AssistantChatSession> AssistantChatSessions { get; set; }
     public DbSet<AssistantChatMessage> AssistantChatMessages { get; set; }
@@ -37,6 +48,61 @@ public class ApplicationDbContext : IdentityDbContext<ApplicationUser, IdentityR
     public DbSet<TelegramIngestionState> TelegramIngestionStates { get; set; }
     public DbSet<TelegramIngestedMessage> TelegramIngestedMessages { get; set; }
     
+    public override int SaveChanges(bool acceptAllChangesOnSuccess) =>
+        SaveChangesAsync(acceptAllChangesOnSuccess).GetAwaiter().GetResult();
+
+    public override Task<int> SaveChangesAsync(CancellationToken cancellationToken = default) =>
+        SaveChangesAsync(true, cancellationToken);
+
+    public override async Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
+    {
+        ChangeTracker.DetectChanges();
+        var owners = ChangeTracker.Entries<ProcessedInsight>()
+            .Where(entry => entry.State is EntityState.Added or EntityState.Deleted
+                || (entry.State == EntityState.Modified && (entry.Property(item => item.IsDeleted).IsModified
+                    || entry.Property(item => item.Summary).IsModified || entry.Property(item => item.Title).IsModified)))
+            .Select(entry => entry.Entity.OwnerUserId).ToHashSet();
+        var vectors = ChangeTracker.Entries<EmbeddingVector>()
+            .Where(entry => entry.State is EntityState.Added or EntityState.Modified or EntityState.Deleted)
+            .Select(entry => entry.Entity.ProcessedInsightId).ToHashSet();
+        foreach (var insight in ChangeTracker.Entries<ProcessedInsight>().Where(entry => vectors.Contains(entry.Entity.Id)))
+            owners.Add(insight.Entity.OwnerUserId);
+        var knownIds = ChangeTracker.Entries<ProcessedInsight>().Select(entry => entry.Entity.Id).ToHashSet();
+        var existingVectorIds = vectors.Except(knownIds).ToList();
+        if (existingVectorIds.Count > 0)
+        {
+            foreach (var owner in await ProcessedInsights.IgnoreQueryFilters()
+                .Where(item => existingVectorIds.Contains(item.Id)).Select(item => item.OwnerUserId)
+                .Distinct().ToListAsync(cancellationToken))
+                owners.Add(owner);
+        }
+        owners.ExceptWith(ChangeTracker.Entries<ApplicationUser>().Where(entry => entry.State == EntityState.Deleted)
+            .Select(entry => entry.Entity.Id));
+        if (owners.Count == 0)
+            return await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+
+        var ownsTransaction = Database.CurrentTransaction == null;
+        await using var transaction = ownsTransaction ? await Database.BeginTransactionAsync(cancellationToken) : null;
+        var result = await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+        foreach (var owner in owners)
+            await MarkClusteringDirtyAsync(owner, cancellationToken);
+        if (transaction != null)
+            await transaction.CommitAsync(cancellationToken);
+        return result;
+    }
+
+    public Task<int> MarkClusteringDirtyAsync(Guid ownerUserId, CancellationToken cancellationToken = default)
+    {
+        var due = _clock.GetUtcNow().UtcDateTime.AddSeconds(_clusteringOptions.BatchWindowSeconds);
+        return Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO "OwnerClusteringStates" ("OwnerUserId", "RequestedRevision", "CompletedRevision", "ForceFullRebuildRevision", "AlgorithmVersion", "NextUpdateAt")
+            VALUES ({ownerUserId}, 1, 0, 0, 0, {due})
+            ON CONFLICT ("OwnerUserId") DO UPDATE SET
+                "RequestedRevision" = "OwnerClusteringStates"."RequestedRevision" + 1,
+                "NextUpdateAt" = COALESCE("OwnerClusteringStates"."NextUpdateAt", {due})
+            """, cancellationToken);
+    }
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
@@ -205,6 +271,11 @@ public class ApplicationDbContext : IdentityDbContext<ApplicationUser, IdentityR
             entity.Property(e => e.LastComputedAt).HasDefaultValueSql("CURRENT_TIMESTAMP");
             entity.Property(e => e.CreatedAt).HasDefaultValueSql("CURRENT_TIMESTAMP");
             entity.Property(e => e.UpdatedAt).HasDefaultValueSql("CURRENT_TIMESTAMP");
+            entity.Property(e => e.MetadataInputHash).HasMaxLength(64);
+            entity.Property(e => e.MetadataAppliedHash).HasMaxLength(64);
+            entity.Property(e => e.MetadataSummariesJson).HasDefaultValue("[]").IsRequired();
+            entity.Property(e => e.MetadataJobId).HasMaxLength(100);
+            entity.HasIndex(e => e.MetadataPending);
 
             entity.HasOne<ApplicationUser>()
                 .WithMany()
@@ -248,6 +319,32 @@ public class ApplicationDbContext : IdentityDbContext<ApplicationUser, IdentityR
                 ChangedAt = null,
                 ChangedByUserId = null
             });
+        });
+
+        modelBuilder.Entity<OwnerClusteringState>(entity =>
+        {
+            entity.HasKey(e => e.OwnerUserId);
+            entity.Property(e => e.OwnerUserId).ValueGeneratedNever();
+            entity.Property(e => e.PendingJobId).HasMaxLength(100);
+            entity.HasIndex(e => e.NextUpdateAt);
+            entity.HasOne<ApplicationUser>().WithMany().HasForeignKey(e => e.OwnerUserId).OnDelete(DeleteBehavior.Cascade);
+        });
+        modelBuilder.Entity<ClusteringInputNode>(entity =>
+        {
+            entity.HasKey(e => new { e.OwnerUserId, e.ProcessedInsightId });
+            entity.Property(e => e.Fingerprint).HasMaxLength(64).IsRequired();
+            entity.HasOne<ProcessedInsight>().WithMany().HasForeignKey(e => e.ProcessedInsightId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne<ApplicationUser>().WithMany().HasForeignKey(e => e.OwnerUserId).OnDelete(DeleteBehavior.Cascade);
+        });
+        modelBuilder.Entity<ClusteringNeighbor>(entity =>
+        {
+            entity.HasKey(e => new { e.OwnerUserId, e.SourceInsightId, e.TargetInsightId });
+            entity.HasIndex(e => new { e.OwnerUserId, e.SourceInsightId, e.Rank }).IsUnique();
+            entity.HasIndex(e => new { e.OwnerUserId, e.TargetInsightId });
+            entity.HasOne<ClusteringInputNode>().WithMany().HasForeignKey(e => new { e.OwnerUserId, e.SourceInsightId })
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne<ClusteringInputNode>().WithMany().HasForeignKey(e => new { e.OwnerUserId, e.TargetInsightId })
+                .OnDelete(DeleteBehavior.Cascade);
         });
 
 

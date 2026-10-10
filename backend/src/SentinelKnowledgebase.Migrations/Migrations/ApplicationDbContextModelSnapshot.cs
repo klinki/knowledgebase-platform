@@ -385,6 +385,53 @@ namespace SentinelKnowledgebase.Migrations.Migrations
                         });
                 });
 
+            modelBuilder.Entity("SentinelKnowledgebase.Domain.Entities.ClusteringInputNode", b =>
+                {
+                    b.Property<Guid>("OwnerUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ProcessedInsightId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Fingerprint")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.HasKey("OwnerUserId", "ProcessedInsightId");
+
+                    b.HasIndex("ProcessedInsightId");
+
+                    b.ToTable("ClusteringInputNodes");
+                });
+
+            modelBuilder.Entity("SentinelKnowledgebase.Domain.Entities.ClusteringNeighbor", b =>
+                {
+                    b.Property<Guid>("OwnerUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("SourceInsightId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("TargetInsightId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Rank")
+                        .HasColumnType("integer");
+
+                    b.Property<double>("Similarity")
+                        .HasColumnType("double precision");
+
+                    b.HasKey("OwnerUserId", "SourceInsightId", "TargetInsightId");
+
+                    b.HasIndex("OwnerUserId", "TargetInsightId");
+
+                    b.HasIndex("OwnerUserId", "SourceInsightId", "Rank")
+                        .IsUnique();
+
+                    b.ToTable("ClusteringNeighbors");
+                });
+
             modelBuilder.Entity("SentinelKnowledgebase.Domain.Entities.EmbeddingVector", b =>
                 {
                     b.Property<Guid>("Id")
@@ -438,6 +485,30 @@ namespace SentinelKnowledgebase.Migrations.Migrations
                     b.Property<int>("MemberCount")
                         .HasColumnType("integer");
 
+                    b.Property<string>("MetadataAppliedHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("MetadataInputHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("MetadataJobId")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<DateTime?>("MetadataJobQueuedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("MetadataPending")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("MetadataSummariesJson")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("text")
+                        .HasDefaultValue("[]");
+
                     b.Property<Guid>("OwnerUserId")
                         .HasColumnType("uuid");
 
@@ -455,6 +526,8 @@ namespace SentinelKnowledgebase.Migrations.Migrations
                         .HasDefaultValueSql("CURRENT_TIMESTAMP");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("MetadataPending");
 
                     b.HasIndex("RepresentativeProcessedInsightId");
 
@@ -541,6 +614,43 @@ namespace SentinelKnowledgebase.Migrations.Migrations
                         .IsUnique();
 
                     b.ToTable("LabelValues");
+                });
+
+            modelBuilder.Entity("SentinelKnowledgebase.Domain.Entities.OwnerClusteringState", b =>
+                {
+                    b.Property<Guid>("OwnerUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("AlgorithmVersion")
+                        .HasColumnType("integer");
+
+                    b.Property<long>("CompletedRevision")
+                        .HasColumnType("bigint");
+
+                    b.Property<long>("ForceFullRebuildRevision")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTime?>("JobQueuedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("LastReconciledAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("NextUpdateAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("PendingJobId")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<long>("RequestedRevision")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("OwnerUserId");
+
+                    b.HasIndex("NextUpdateAt");
+
+                    b.ToTable("OwnerClusteringStates");
                 });
 
             modelBuilder.Entity("SentinelKnowledgebase.Domain.Entities.ProcessedInsight", b =>
@@ -1254,6 +1364,36 @@ namespace SentinelKnowledgebase.Migrations.Migrations
                         .OnDelete(DeleteBehavior.SetNull);
                 });
 
+            modelBuilder.Entity("SentinelKnowledgebase.Domain.Entities.ClusteringInputNode", b =>
+                {
+                    b.HasOne("SentinelKnowledgebase.Infrastructure.Authentication.ApplicationUser", null)
+                        .WithMany()
+                        .HasForeignKey("OwnerUserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("SentinelKnowledgebase.Domain.Entities.ProcessedInsight", null)
+                        .WithMany()
+                        .HasForeignKey("ProcessedInsightId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("SentinelKnowledgebase.Domain.Entities.ClusteringNeighbor", b =>
+                {
+                    b.HasOne("SentinelKnowledgebase.Domain.Entities.ClusteringInputNode", null)
+                        .WithMany()
+                        .HasForeignKey("OwnerUserId", "SourceInsightId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("SentinelKnowledgebase.Domain.Entities.ClusteringInputNode", null)
+                        .WithMany()
+                        .HasForeignKey("OwnerUserId", "TargetInsightId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("SentinelKnowledgebase.Domain.Entities.EmbeddingVector", b =>
                 {
                     b.HasOne("SentinelKnowledgebase.Domain.Entities.ProcessedInsight", "ProcessedInsight")
@@ -1318,6 +1458,15 @@ namespace SentinelKnowledgebase.Migrations.Migrations
                         .IsRequired();
 
                     b.Navigation("LabelCategory");
+                });
+
+            modelBuilder.Entity("SentinelKnowledgebase.Domain.Entities.OwnerClusteringState", b =>
+                {
+                    b.HasOne("SentinelKnowledgebase.Infrastructure.Authentication.ApplicationUser", null)
+                        .WithMany()
+                        .HasForeignKey("OwnerUserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("SentinelKnowledgebase.Domain.Entities.ProcessedInsight", b =>

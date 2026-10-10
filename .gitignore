@@ -19,6 +19,7 @@ packages/
 
 # Build results
 [Bb]in/
+[Bb]in*/
 [Oo]bj/
 .project
 .classpath
@@ -45,6 +46,7 @@ coverage/
 .playwright-user-data
 test-results
 playwright-report
+output/playwright/
 
 # SQL Server
 *.mdf

@@ -375,23 +375,13 @@ public class CaptureService : ICaptureService
             if (deferClustering)
             {
                 _logger.LogInformation(
-                    "Capture {RawCaptureId} completed successfully as insight {ProcessedInsightId}; clustering enqueue deferred by metadata flag",
+                    "Capture {RawCaptureId} completed as insight {ProcessedInsightId}; legacy defer flag cleared and batched clustering revision retained",
                     rawCaptureId,
                     processedInsight.Id);
             }
-            else
-            {
-                var clusteringJobId = _backgroundJobClient.Create(
-                    Job.FromExpression<IInsightClusteringService>(
-                        service => service.RebuildOwnerClustersAsync(rawCapture.OwnerUserId)),
-                    new EnqueuedState(HangfireQueues.Clustering));
-                _logger.LogInformation(
-                    "Capture {RawCaptureId} completed successfully as insight {ProcessedInsightId}; clustering job {ClusteringJobId} enqueued on {QueueName}",
-                    rawCaptureId,
-                    processedInsight.Id,
-                    clusteringJobId,
-                    HangfireQueues.Clustering);
-            }
+            _logger.LogInformation(
+                "Capture {RawCaptureId} completed as insight {ProcessedInsightId}; durable owner revision schedules a batched topic update",
+                rawCaptureId, processedInsight.Id);
         }
         catch (Exception ex)
         {

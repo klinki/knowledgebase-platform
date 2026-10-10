@@ -232,7 +232,7 @@ public class TwitterArchiveImportTests
             "https://sentinel.example",
             Arg.Any<IReadOnlyList<CaptureRequestDto>>(),
             Arg.Any<CancellationToken>());
-        await captureClient.Received(1).TriggerClusterRebuildAsync("https://sentinel.example", Arg.Any<CancellationToken>());
+        await captureClient.DidNotReceive().TriggerClusterRebuildAsync("https://sentinel.example", Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -305,7 +305,7 @@ public class TwitterArchiveImportTests
         submittedRequests.Should().ContainSingle();
         submittedRequests![0].SourceUrl.Should().Be("https://twitter.com/i/web/status/2");
         submittedRequests[0].RawContent.Should().Be("Normal archive tweet");
-        await captureClient.Received(1).TriggerClusterRebuildAsync("https://sentinel.example", Arg.Any<CancellationToken>());
+        await captureClient.DidNotReceive().TriggerClusterRebuildAsync("https://sentinel.example", Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -376,7 +376,7 @@ public class TwitterArchiveImportTests
         reporter.InfoMessages.Should().Contain(message => message.Contains("Starting import of 3 liked tweets"));
         reporter.InfoMessages.Should().Contain(message => message.Contains("Progress: 2/3") && message.Contains("eta 10s"));
         reporter.InfoMessages.Should().Contain(message => message.Contains("Progress: 3/3") && message.Contains("eta 0s"));
-        reporter.InfoMessages.Should().Contain(message => message.Contains("Queued a single cluster rebuild after archive import."));
+        reporter.InfoMessages.Should().Contain(message => message.Contains("Topic updates are scheduled automatically as imported captures finish processing."));
     }
 }
 

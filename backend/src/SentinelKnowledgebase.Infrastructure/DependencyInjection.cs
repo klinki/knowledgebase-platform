@@ -13,6 +13,7 @@ using SentinelKnowledgebase.Domain.Services;
 using SentinelKnowledgebase.Infrastructure.Authentication;
 using SentinelKnowledgebase.Infrastructure.Data;
 using SentinelKnowledgebase.Infrastructure.Repositories;
+using SentinelKnowledgebase.Infrastructure.Clustering;
 
 namespace SentinelKnowledgebase.Infrastructure;
 
@@ -25,6 +26,12 @@ public static class DependencyInjection
         var connectionString = configuration.GetConnectionString("DefaultConnection");
 
         services.Configure<AuthOptions>(configuration.GetSection(AuthOptions.SectionName));
+        services.AddSingleton(TimeProvider.System);
+        services.AddOptions<ClusteringOptions>().Bind(configuration.GetSection(ClusteringOptions.SectionName))
+            .Validate(value => value.BatchWindowSeconds is >= 0 and <= 3600, "Clustering batch window must be between 0 and 3600 seconds.")
+            .Validate(value => value.DispatchBatchSize is >= 1 and <= 1000, "Clustering dispatch batch size must be between 1 and 1000.")
+            .Validate(value => value.JobRecoverySeconds is >= 30 and <= 3600, "Clustering recovery must be between 30 and 3600 seconds.")
+            .ValidateOnStart();
         services.PostConfigure<AuthOptions>(options => options.ApplyDefaults());
         
         services.AddDbContext<ApplicationDbContext>(options =>
@@ -107,7 +114,7 @@ public static class DependencyInjection
                 };
             });
 
-        services.AddAuthorization(options =>
+        services.AddAuthorizationCore(options =>
         {
             options.AddPolicy("AdminOnly", policy => policy.RequireRole(AuthRoles.Admin));
         });
@@ -120,6 +127,7 @@ public static class DependencyInjection
         services.AddScoped<ILabelValueRepository, LabelValueRepository>();
         services.AddScoped<IEmbeddingVectorRepository, EmbeddingVectorRepository>();
         services.AddScoped<IInsightClusterRepository, InsightClusterRepository>();
+        services.AddScoped<IClusteringRepository, ClusteringRepository>();
         services.AddScoped<IAssistantChatRepository, AssistantChatRepository>();
         services.AddScoped<TokenService>();
         services.AddScoped<IdentityBootstrapper>();
