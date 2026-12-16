@@ -43,7 +43,7 @@ public class TelegramIntegrationsControllerTests
         codeResponse.StatusCode.Should().Be(HttpStatusCode.OK);
         var issuedCode = await codeResponse.Content.ReadFromJsonAsync<TelegramLinkCodeResponseDto>();
         issuedCode.Should().NotBeNull();
-        issuedCode!.Code.Should().StartWith("SNT-");
+        issuedCode!.Code.Should().MatchRegex("^SNT-[0-9A-HJKMNP-TV-Z]{4}(-[0-9A-HJKMNP-TV-Z]{4}){3}$");
 
         var statusAfterIssueResponse = await client.GetAsync("/api/v1/integrations/telegram/status");
         statusAfterIssueResponse.StatusCode.Should().Be(HttpStatusCode.OK);
@@ -750,6 +750,56 @@ public class TelegramIntegrationsControllerTests
         (await dbContext.RawCaptures.CountAsync(item => item.OwnerUserId == ownerUserId)).Should().Be(isStale ? 1 : 0);
         var currentState = await dbContext.TelegramIngestionStates.SingleAsync();
         currentState.LastProcessedUpdateId.Should().Be(isStale ? updateId : updateId + 1);
+    }
+
+    [Fact]
+    public async Task Polling_ReusedUpdateIdAfterSequenceRestart_IngestsNewMessage()
+    {
+        var fakeTelegramApi = _fixture.GetFakeTelegramApi();
+        fakeTelegramApi.Reset();
+        var member = await _fixture.CreateMemberClientAsync();
+        using var client = member.Client;
+        var ownerUserId = await _fixture.GetUserIdByEmailAsync(member.Email);
+        var updateId = _fixture.ReserveTelegramUpdateIds(1);
+        var chatId = updateId + 100000;
+        await AddActiveLinkAsync(ownerUserId, chatId, chatId);
+        await SetIngestionStateAsync(updateId - 1, DateTimeOffset.UtcNow);
+        fakeTelegramApi.EnqueueGetUpdatesResponse(CreateMessageUpdate(updateId, 301, chatId, chatId, "before restart"));
+        await PollOnceAsync();
+
+        // After a week of inactivity Telegram picks a new sequence, which can repeat an already stored update id.
+        await SetIngestionStateAsync(updateId, DateTimeOffset.UtcNow.AddDays(-8));
+        fakeTelegramApi.EnqueueGetUpdatesResponse(CreateMessageUpdate(updateId, 302, chatId, chatId, "after restart"));
+        await PollOnceAsync();
+
+        using var assertScope = _fixture.CreateScope();
+        var dbContext = assertScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        (await dbContext.RawCaptures.CountAsync(item => item.OwnerUserId == ownerUserId)).Should().Be(2);
+        (await dbContext.TelegramIngestedMessages.CountAsync(item => item.TelegramChatId == chatId && item.TelegramUpdateId == updateId))
+            .Should().Be(2);
+    }
+
+    private async Task SetIngestionStateAsync(long lastProcessedUpdateId, DateTimeOffset updatedAt)
+    {
+        await _fixture.ExecuteDbContextAsync(async dbContext =>
+        {
+            var state = await dbContext.TelegramIngestionStates.FindAsync(TelegramIngestionState.SingletonId);
+            if (state == null)
+            {
+                state = new TelegramIngestionState { Id = TelegramIngestionState.SingletonId };
+                dbContext.TelegramIngestionStates.Add(state);
+            }
+
+            state.LastProcessedUpdateId = lastProcessedUpdateId;
+            state.UpdatedAt = updatedAt;
+        });
+    }
+
+    private async Task PollOnceAsync()
+    {
+        using var scope = _fixture.CreateScope();
+        await scope.ServiceProvider.GetRequiredService<ITelegramIntegrationService>()
+            .PollAndIngestAsync(CancellationToken.None);
     }
 
     [Fact]

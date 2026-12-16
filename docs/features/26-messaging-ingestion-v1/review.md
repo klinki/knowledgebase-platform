@@ -229,3 +229,24 @@ The single configured deployment bot remains the v1 model. Live bot credentials 
 - `b0f8261`: R2-3 stale-cursor recovery, PostgreSQL tests, and review update.
 - `c11c925`: R2-4 explicit message subscription, request test, and review update.
 - `0d3d186`: R2-5 settings lifecycle guard, navigation tests, and review update.
+
+## Round 3 (PR #4 review, 2026-12-16)
+
+### R3-1: Reused update ids can silently drop new messages
+
+- **Evidence:** `TelegramIngestedMessages` used `TelegramUpdateId` as its primary key and the ingestion duplicate check matched on it. Telegram may restart its update sequence after a week of inactivity, which the stale-cursor recovery (R2-3) already expects, so a new message can repeat a stored update id.
+- **Impact:** The duplicate check returned early for the new message while the cursor advanced, so the message never became a capture and nothing reported it.
+- **Repair:** Deduplicate only on the permanent `(TelegramChatId, TelegramMessageId)` unique key. The table now has a generated `Id` primary key; `TelegramUpdateId` remains as a diagnostic column. Migration `TelegramIngestedMessageSurrogateKey` backfills distinct ids for existing rows.
+- **Status:** Resolved. A PostgreSQL integration test ingests a message, simulates a sequence restart that repeats its update id, and verifies the second message is captured; it fails against the previous check. A populated upgrade from `TelegramBindingIntegrity` assigned distinct ids and moved the primary key.
+
+### R3-2: Short link codes can collide and are guessable
+
+- **Evidence:** Link codes were `SNT-` plus 8 hex characters sliced from a GUID (32 bits). `IX_TelegramLinkCodes_Code` is unique across every code ever issued, and issuing had no collision handling.
+- **Impact:** As codes accumulate, a collision makes `POST /link-code` fail with a 500 error. A 32-bit active code is also a weak bearer secret for linking a chat to an account.
+- **Repair:** `TelegramLinkCodeGenerator` draws 16 characters from a cryptographic random source over an unambiguous base32 alphabet (80 bits), formatted `SNT-XXXX-XXXX-XXXX-XXXX` within the 32-character column. Issuing regenerates on the rare collision instead of failing.
+- **Status:** Resolved. Unit tests cover the format, length limit and uniqueness over 10,000 codes; the issuing integration test asserts the new format. The collision retry path is not exercised directly because the generator is not injectable.
+
+### Round-3 checklist
+
+- [x] **R3-1:** Deduplicate Telegram messages by chat and message id, not update id.
+- [x] **R3-2:** Issue long, cryptographically random link codes and regenerate on collision.

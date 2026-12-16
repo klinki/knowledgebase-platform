@@ -878,8 +878,9 @@ namespace SentinelKnowledgebase.Migrations.Migrations
 
             modelBuilder.Entity("SentinelKnowledgebase.Domain.Entities.TelegramIngestedMessage", b =>
                 {
-                    b.Property<long>("TelegramUpdateId")
-                        .HasColumnType("bigint");
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
 
                     b.Property<Guid>("CaptureId")
                         .HasColumnType("uuid");
@@ -905,7 +906,10 @@ namespace SentinelKnowledgebase.Migrations.Migrations
                     b.Property<long>("TelegramMessageId")
                         .HasColumnType("bigint");
 
-                    b.HasKey("TelegramUpdateId");
+                    b.Property<long>("TelegramUpdateId")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("Id");
 
                     b.HasIndex("CaptureId")
                         .IsUnique();

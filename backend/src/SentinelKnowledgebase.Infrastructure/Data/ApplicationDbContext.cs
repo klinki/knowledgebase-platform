@@ -401,8 +401,7 @@ public class ApplicationDbContext : IdentityDbContext<ApplicationUser, IdentityR
 
         modelBuilder.Entity<TelegramIngestedMessage>(entity =>
         {
-            entity.HasKey(e => e.TelegramUpdateId);
-            entity.Property(e => e.TelegramUpdateId).ValueGeneratedNever();
+            entity.HasKey(e => e.Id);
             entity.Property(e => e.OwnerUserId).IsRequired();
             entity.Property(e => e.CaptureId).IsRequired();
             entity.Property(e => e.CreatedAt).HasDefaultValueSql("CURRENT_TIMESTAMP");
