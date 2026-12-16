@@ -92,7 +92,7 @@ public sealed class TelegramIntegrationService : ITelegramIntegrationService
             expiredCode.ConsumedAt = now;
         }
 
-        var code = $"SNT-{Guid.NewGuid():N}"[..12].ToUpperInvariant();
+        var code = await GenerateUnusedLinkCodeAsync();
         var expiresAt = now.AddMinutes(_options.LinkCodeTtlMinutes);
         _dbContext.TelegramLinkCodes.Add(new TelegramLinkCode
         {
@@ -106,6 +106,24 @@ public sealed class TelegramIntegrationService : ITelegramIntegrationService
         await transaction.CommitAsync();
 
         return new TelegramLinkCodeResponseDto { Code = code, ExpiresAt = expiresAt };
+    }
+
+    private async Task<string> GenerateUnusedLinkCodeAsync()
+    {
+        // Codes stay unique forever; a collision is practically impossible, but must not surface as a 500.
+        const int maxAttempts = 5;
+        for (var attempt = 1; attempt <= maxAttempts; attempt++)
+        {
+            var code = TelegramLinkCodeGenerator.Generate();
+            if (!await _dbContext.TelegramLinkCodes.AnyAsync(item => item.Code == code))
+            {
+                return code;
+            }
+
+            _logger.LogWarning("Generated Telegram link code collided with an existing code (attempt {Attempt}).", attempt);
+        }
+
+        throw new InvalidOperationException("Unable to generate an unused Telegram link code.");
     }
 
     public async Task UnlinkAsync(Guid ownerUserId)

@@ -43,7 +43,7 @@ public class TelegramIntegrationsControllerTests
         codeResponse.StatusCode.Should().Be(HttpStatusCode.OK);
         var issuedCode = await codeResponse.Content.ReadFromJsonAsync<TelegramLinkCodeResponseDto>();
         issuedCode.Should().NotBeNull();
-        issuedCode!.Code.Should().StartWith("SNT-");
+        issuedCode!.Code.Should().MatchRegex("^SNT-[0-9A-HJKMNP-TV-Z]{4}(-[0-9A-HJKMNP-TV-Z]{4}){3}$");
 
         var statusAfterIssueResponse = await client.GetAsync("/api/v1/integrations/telegram/status");
         statusAfterIssueResponse.StatusCode.Should().Be(HttpStatusCode.OK);
