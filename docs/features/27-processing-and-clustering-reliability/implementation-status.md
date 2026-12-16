@@ -14,5 +14,5 @@ Verification is recorded in the [implementation review](reviews/2026-10-10-imple
 ## PR #5 Review Follow-ups (2026-12-16)
 
 - [x] Reschedule owner updates and topic naming when their lock is busy and work is still pending, instead of exiting as succeeded. A job that started while the dispatcher still held the lock previously stalled updates for at least `JobRecoverySeconds`.
-- [ ] Run the worker startup reconcile as a Hangfire job, so a database outage or large collection cannot block or crash worker startup.
+- [x] Run the worker startup reconcile as a Hangfire job, so a database outage or large collection cannot block or crash worker startup.
 - [ ] Keep EF change tracking consistent when marking clustering dirty fails after the base save.

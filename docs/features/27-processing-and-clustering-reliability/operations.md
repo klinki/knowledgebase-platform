@@ -4,9 +4,11 @@
 
 Stop the old clustering worker before starting the new worker image. Apply the
 `IncrementalTopicClustering` migration, then update the API and both worker
-roles together. Existing topics remain present during migration. Startup
-reconciliation initializes their graph cache in owner batches and preserves
-their names and matching identities.
+roles together. Existing topics remain present during migration. On startup,
+each worker queues a reconciliation job on the `clustering` queue, which
+initializes their graph cache in owner batches and preserves their names and
+matching identities. Startup does not wait for that job; if job storage is
+unavailable, the worker keeps retrying the scheduling in the background.
 
 The default batch window is 120 seconds. The dispatcher runs every minute on
 the existing `clustering` queue. Capture completion and deletion write durable
