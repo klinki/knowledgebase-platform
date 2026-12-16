@@ -31,6 +31,8 @@ public class InsightClusteringService : IInsightClusteringService
     private const string DefaultSortDirection = "desc";
     private const string DefaultDetailSortField = TopicClusterMemberSortFields.Rank;
     private const string DefaultDetailSortDirection = SortDirections.Asc;
+    // The lock may be held briefly by a dispatcher recording this job, or for longer by another run.
+    private static readonly TimeSpan LockBusyRetryDelay = TimeSpan.FromSeconds(15);
     private static readonly HashSet<string> StopWords =
     [
         "about", "after", "before", "between", "could", "from", "have", "into", "just", "like",
@@ -80,7 +82,7 @@ public class InsightClusteringService : IInsightClusteringService
         await using var ownerLock = await _clustering.TryAcquireOwnerLockAsync(ownerUserId);
         if (ownerLock == null)
         {
-            _logger.LogInformation("Cluster update already running for owner {OwnerUserId}.", ownerUserId);
+            await RetryOwnerUpdateIfPendingAsync(ownerUserId);
             return;
         }
         if (await _clustering.GetStateAsync(ownerUserId) == null)
@@ -105,6 +107,22 @@ public class InsightClusteringService : IInsightClusteringService
         _logger.LogInformation("Cluster update for owner {OwnerUserId}: {InputCount} inputs, {Comparisons} comparisons, {TopicCount} topics, revision {Revision}.",
             ownerUserId, graph.Nodes.Count, graph.ComparisonCount, clusters.Count, snapshot.State.RequestedRevision);
         await DispatchMetadataAsync();
+    }
+
+    private async Task RetryOwnerUpdateIfPendingAsync(Guid ownerUserId)
+    {
+        var state = await _clustering.GetStateAsync(ownerUserId);
+        if (state == null || state.RequestedRevision <= state.CompletedRevision)
+        {
+            _logger.LogInformation("Cluster update already running for owner {OwnerUserId}; no newer revision pending.", ownerUserId);
+            return;
+        }
+
+        var retryId = _jobs.Create(Job.FromExpression<IInsightClusteringService>(service => service.RebuildOwnerClustersAsync(ownerUserId)),
+            new ScheduledState(LockBusyRetryDelay));
+        await _clustering.SetPendingJobAsync(ownerUserId, retryId, _clock.GetUtcNow().UtcDateTime);
+        _logger.LogInformation("Cluster update for owner {OwnerUserId} is locked; revision {Revision} rescheduled as job {JobId}.",
+            ownerUserId, state.RequestedRevision, retryId);
     }
 
     public async Task<string> RequestOwnerUpdateAsync(Guid ownerUserId, bool forceFull = false)
@@ -342,9 +360,17 @@ public class InsightClusteringService : IInsightClusteringService
     public async Task GenerateClusterMetadataAsync(Guid clusterId, string expectedHash)
     {
         await using var metadataLock = await _clustering.TryAcquireMetadataLockAsync(clusterId);
-        if (metadataLock == null)
-            return;
         var candidate = await _clustering.GetMetadataCandidateAsync(clusterId);
+        if (metadataLock == null)
+        {
+            if (candidate is { MetadataPending: true } && candidate.MetadataInputHash == expectedHash)
+            {
+                var retryId = _jobs.Create(Job.FromExpression<IInsightClusteringService>(
+                    service => service.GenerateClusterMetadataAsync(clusterId, expectedHash)), new ScheduledState(LockBusyRetryDelay));
+                await _clustering.SetMetadataJobAsync(clusterId, expectedHash, retryId, _clock.GetUtcNow().UtcDateTime);
+            }
+            return;
+        }
         if (candidate == null || !candidate.MetadataPending || candidate.MetadataInputHash != expectedHash)
         {
             _monitoring.RecordClusterMetadata("stale_skipped");

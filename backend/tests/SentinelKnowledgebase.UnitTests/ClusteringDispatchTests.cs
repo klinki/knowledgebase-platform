@@ -116,6 +116,64 @@ public class ClusteringDispatchTests
         await _repository.DidNotReceive().CompleteMetadataFallbackAsync(topic.Id, "snapshot");
     }
 
+    [Fact]
+    public async Task Rebuild_LockBusyWithPendingRevision_ReschedulesInsteadOfDroppingTheWork()
+    {
+        _repository.TryAcquireOwnerLockAsync(_owner).Returns((IAsyncDisposable?)null);
+        _repository.GetStateAsync(_owner).Returns(new OwnerClusteringState
+        {
+            OwnerUserId = _owner, RequestedRevision = 2, CompletedRevision = 1, PendingJobId = "current"
+        });
+
+        await _service.RebuildOwnerClustersAsync(_owner);
+
+        _jobs.Received(1).Create(Arg.Is<Job>(job => job.Method.Name == nameof(IInsightClusteringService.RebuildOwnerClustersAsync)),
+            Arg.Is<IState>(state => state is ScheduledState));
+        await _repository.Received(1).SetPendingJobAsync(_owner, "replacement", Arg.Any<DateTime>());
+        await _repository.DidNotReceive().GetSnapshotAsync(_owner);
+    }
+
+    [Fact]
+    public async Task Rebuild_LockBusyWithNothingPending_DoesNotReschedule()
+    {
+        _repository.TryAcquireOwnerLockAsync(_owner).Returns((IAsyncDisposable?)null);
+        _repository.GetStateAsync(_owner).Returns(new OwnerClusteringState
+        {
+            OwnerUserId = _owner, RequestedRevision = 2, CompletedRevision = 2
+        });
+
+        await _service.RebuildOwnerClustersAsync(_owner);
+
+        _jobs.DidNotReceive().Create(Arg.Any<Job>(), Arg.Any<IState>());
+        await _repository.DidNotReceive().SetPendingJobAsync(Arg.Any<Guid>(), Arg.Any<string>(), Arg.Any<DateTime>());
+    }
+
+    [Theory]
+    [InlineData(true, "snapshot", true)]
+    [InlineData(false, "snapshot", false)]
+    [InlineData(true, "newer", false)]
+    public async Task Naming_LockBusy_ReschedulesOnlyWhileTheSameInputIsPending(bool pending, string currentHash, bool expectRetry)
+    {
+        var topic = new InsightCluster { Id = Guid.NewGuid(), MetadataInputHash = currentHash, MetadataPending = pending };
+        _repository.TryAcquireMetadataLockAsync(topic.Id).Returns((IAsyncDisposable?)null);
+        _repository.GetMetadataCandidateAsync(topic.Id).Returns(topic);
+
+        await _service.GenerateClusterMetadataAsync(topic.Id, "snapshot");
+
+        if (expectRetry)
+        {
+            _jobs.Received(1).Create(Arg.Is<Job>(job => job.Method.Name == nameof(IInsightClusteringService.GenerateClusterMetadataAsync)),
+                Arg.Is<IState>(state => state is ScheduledState));
+            await _repository.Received(1).SetMetadataJobAsync(topic.Id, "snapshot", "replacement", Arg.Any<DateTime>());
+        }
+        else
+        {
+            _jobs.DidNotReceive().Create(Arg.Any<Job>(), Arg.Any<IState>());
+        }
+
+        await _processor.DidNotReceive().GenerateClusterMetadataAsync(Arg.Any<IReadOnlyCollection<string>>());
+    }
+
     private sealed class Lease : IAsyncDisposable
     {
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
