@@ -58,6 +58,55 @@ public class ClusteringPersistenceTests(IntegrationTestFixture fixture)
     }
 
     [Fact]
+    public async Task SaveChanges_RevisionWriteFails_KeepsChangesPendingForRetry()
+    {
+        var member = await fixture.CreateMemberClientAsync();
+        using var client = member.Client;
+        var owner = await fixture.GetUserIdByEmailAsync(member.Email);
+        var trigger = $"fail_clustering_{owner:N}";
+        var capture = CreateInsight(owner);
+        using var scope = fixture.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+
+        // Make only this owner's revision upsert fail, after the base save has written the insight.
+#pragma warning disable EF1002 // Identifiers are derived from a Guid, not user input.
+        await db.Database.ExecuteSqlRawAsync($$"""
+            CREATE FUNCTION {{trigger}}() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                IF NEW."OwnerUserId" = '{{owner}}' THEN RAISE EXCEPTION 'revision write failed'; END IF;
+                RETURN NEW;
+            END $$;
+            CREATE TRIGGER {{trigger}} BEFORE INSERT OR UPDATE ON "OwnerClusteringStates"
+                FOR EACH ROW EXECUTE FUNCTION {{trigger}}();
+            """);
+        try
+        {
+            db.RawCaptures.Add(capture);
+            var failedSave = () => db.SaveChangesAsync();
+            await failedSave.Should().ThrowAsync<Exception>();
+
+            db.Entry(capture).State.Should().Be(EntityState.Added);
+            db.Entry(capture.ProcessedInsight!).State.Should().Be(EntityState.Added);
+        }
+        finally
+        {
+            await db.Database.ExecuteSqlRawAsync($"""
+                DROP TRIGGER {trigger} ON "OwnerClusteringStates";
+                DROP FUNCTION {trigger}();
+                """);
+        }
+#pragma warning restore EF1002
+
+        await db.SaveChangesAsync();
+
+        db.Entry(capture.ProcessedInsight!).State.Should().Be(EntityState.Unchanged);
+        using var verify = fixture.CreateScope();
+        var actual = verify.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        (await actual.ProcessedInsights.CountAsync(item => item.OwnerUserId == owner)).Should().Be(1);
+        (await actual.OwnerClusteringStates.SingleAsync(item => item.OwnerUserId == owner)).RequestedRevision.Should().Be(1);
+    }
+
+    [Fact]
     public async Task DeleteAndBulkDelete_ProcessedInputs_AdvanceOwnerRevision()
     {
         var member = await fixture.CreateMemberClientAsync();

@@ -83,11 +83,15 @@ public class ApplicationDbContext : IdentityDbContext<ApplicationUser, IdentityR
 
         var ownsTransaction = Database.CurrentTransaction == null;
         await using var transaction = ownsTransaction ? await Database.BeginTransactionAsync(cancellationToken) : null;
-        var result = await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+        // Accept changes only after the revision write succeeds; otherwise a rollback would leave
+        // tracked entities marked as saved, and a retry in the same context would skip them.
+        var result = await base.SaveChangesAsync(acceptAllChangesOnSuccess: false, cancellationToken);
         foreach (var owner in owners)
             await MarkClusteringDirtyAsync(owner, cancellationToken);
         if (transaction != null)
             await transaction.CommitAsync(cancellationToken);
+        if (acceptAllChangesOnSuccess)
+            ChangeTracker.AcceptAllChanges();
         return result;
     }
 
