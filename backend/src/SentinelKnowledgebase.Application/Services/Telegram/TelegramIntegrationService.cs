@@ -246,9 +246,9 @@ public sealed class TelegramIntegrationService : ITelegramIntegrationService
             return;
         }
 
+        // Deduplicate on the permanent per-chat message id; update ids can repeat after Telegram restarts its sequence.
         var alreadyIngested = await _dbContext.TelegramIngestedMessages.AnyAsync(
-            item => item.TelegramUpdateId == updateId
-                || item.TelegramChatId == chatId && item.TelegramMessageId == messageId,
+            item => item.TelegramChatId == chatId && item.TelegramMessageId == messageId,
             cancellationToken);
         if (alreadyIngested)
         {

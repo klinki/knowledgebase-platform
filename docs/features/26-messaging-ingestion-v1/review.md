@@ -229,3 +229,16 @@ The single configured deployment bot remains the v1 model. Live bot credentials 
 - `b0f8261`: R2-3 stale-cursor recovery, PostgreSQL tests, and review update.
 - `c11c925`: R2-4 explicit message subscription, request test, and review update.
 - `0d3d186`: R2-5 settings lifecycle guard, navigation tests, and review update.
+
+## Round 3 (PR #4 review, 2026-12-16)
+
+### R3-1: Reused update ids can silently drop new messages
+
+- **Evidence:** `TelegramIngestedMessages` used `TelegramUpdateId` as its primary key and the ingestion duplicate check matched on it. Telegram may restart its update sequence after a week of inactivity, which the stale-cursor recovery (R2-3) already expects, so a new message can repeat a stored update id.
+- **Impact:** The duplicate check returned early for the new message while the cursor advanced, so the message never became a capture and nothing reported it.
+- **Repair:** Deduplicate only on the permanent `(TelegramChatId, TelegramMessageId)` unique key. The table now has a generated `Id` primary key; `TelegramUpdateId` remains as a diagnostic column. Migration `TelegramIngestedMessageSurrogateKey` backfills distinct ids for existing rows.
+- **Status:** Resolved. A PostgreSQL integration test ingests a message, simulates a sequence restart that repeats its update id, and verifies the second message is captured; it fails against the previous check. A populated upgrade from `TelegramBindingIntegrity` assigned distinct ids and moved the primary key.
+
+### Round-3 checklist
+
+- [x] **R3-1:** Deduplicate Telegram messages by chat and message id, not update id.

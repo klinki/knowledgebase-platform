@@ -5,6 +5,9 @@ namespace SentinelKnowledgebase.Domain.Entities;
 public class TelegramIngestedMessage
 {
     [Key]
+    public Guid Id { get; set; }
+
+    // Diagnostic only: Telegram may reuse update ids after its sequence restarts.
     public long TelegramUpdateId { get; set; }
 
     public long TelegramChatId { get; set; }
