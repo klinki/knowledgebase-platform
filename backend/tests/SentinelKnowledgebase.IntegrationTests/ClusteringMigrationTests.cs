@@ -58,7 +58,9 @@ public class ClusteringMigrationTests
 
         await migrator.MigrateAsync();
 
-        (await db.Database.GetAppliedMigrationsAsync()).Should().HaveCount(14);
+        var applied = await db.Database.GetAppliedMigrationsAsync();
+        applied.Should().Equal(db.Database.GetMigrations());
+        applied.Should().Contain("20261010170330_IncrementalTopicClustering");
         db.Database.HasPendingModelChanges().Should().BeFalse();
         var existing = await db.InsightClusters.AsNoTracking().Include(item => item.Memberships).SingleAsync();
         existing.Id.Should().Be(topic);
