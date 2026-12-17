@@ -32,6 +32,10 @@ public class ApplicationDbContext : IdentityDbContext<ApplicationUser, IdentityR
     public DbSet<DeviceAuthorization> DeviceAuthorizations { get; set; }
     public DbSet<RefreshToken> RefreshTokens { get; set; }
     public DbSet<UserPreservedLanguage> UserPreservedLanguages { get; set; }
+    public DbSet<TelegramChatLink> TelegramChatLinks { get; set; }
+    public DbSet<TelegramLinkCode> TelegramLinkCodes { get; set; }
+    public DbSet<TelegramIngestionState> TelegramIngestionStates { get; set; }
+    public DbSet<TelegramIngestedMessage> TelegramIngestedMessages { get; set; }
     
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -244,6 +248,76 @@ public class ApplicationDbContext : IdentityDbContext<ApplicationUser, IdentityR
                 ChangedAt = null,
                 ChangedByUserId = null
             });
+        });
+
+
+        modelBuilder.Entity<TelegramChatLink>(entity =>
+        {
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.OwnerUserId).IsRequired();
+            entity.Property(e => e.LinkedAt).HasDefaultValueSql("CURRENT_TIMESTAMP");
+            entity.HasIndex(e => e.OwnerUserId)
+                .HasDatabaseName("IX_TelegramChatLinks_ActiveOwner")
+                .IsUnique()
+                .HasFilter("\"UnlinkedAt\" IS NULL");
+            entity.HasIndex(e => e.TelegramChatId)
+                .HasDatabaseName("IX_TelegramChatLinks_ActiveChat")
+                .IsUnique()
+                .HasFilter("\"UnlinkedAt\" IS NULL");
+
+            entity.HasOne<ApplicationUser>()
+                .WithMany()
+                .HasForeignKey(e => e.OwnerUserId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<TelegramLinkCode>(entity =>
+        {
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.OwnerUserId).IsRequired();
+            entity.Property(e => e.Code).HasMaxLength(32).IsRequired();
+            entity.Property(e => e.CreatedAt).HasDefaultValueSql("CURRENT_TIMESTAMP");
+            entity.HasIndex(e => e.Code).IsUnique();
+            entity.HasIndex(e => new { e.OwnerUserId, e.ExpiresAt });
+            entity.HasIndex(e => e.OwnerUserId)
+                .HasDatabaseName("IX_TelegramLinkCodes_ActiveOwner")
+                .IsUnique()
+                .HasFilter("\"ConsumedAt\" IS NULL");
+
+            entity.HasOne<ApplicationUser>()
+                .WithMany()
+                .HasForeignKey(e => e.OwnerUserId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<TelegramIngestionState>(entity =>
+        {
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.Id).ValueGeneratedNever();
+            entity.Property(e => e.LastProcessedUpdateId).HasDefaultValue(0L);
+            entity.Property(e => e.UpdatedAt).HasDefaultValueSql("CURRENT_TIMESTAMP");
+        });
+
+        modelBuilder.Entity<TelegramIngestedMessage>(entity =>
+        {
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.OwnerUserId).IsRequired();
+            entity.Property(e => e.CaptureId).IsRequired();
+            entity.Property(e => e.CreatedAt).HasDefaultValueSql("CURRENT_TIMESTAMP");
+            entity.Property(e => e.ProcessingJobId).HasMaxLength(100);
+            entity.HasIndex(e => new { e.TelegramChatId, e.TelegramMessageId }).IsUnique();
+            entity.HasIndex(e => e.CaptureId).IsUnique();
+            entity.HasIndex(e => new { e.ProcessingEnqueuedAt, e.CreatedAt });
+
+            entity.HasOne<ApplicationUser>()
+                .WithMany()
+                .HasForeignKey(e => e.OwnerUserId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasOne<RawCapture>()
+                .WithOne()
+                .HasForeignKey<TelegramIngestedMessage>(e => e.CaptureId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
 
         modelBuilder.Entity<AssistantChatSession>(entity =>

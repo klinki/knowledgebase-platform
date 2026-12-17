@@ -720,6 +720,160 @@ namespace SentinelKnowledgebase.Migrations.Migrations
                     b.ToTable("Tags");
                 });
 
+            modelBuilder.Entity("SentinelKnowledgebase.Domain.Entities.TelegramChatLink", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ChatDisplayName")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<DateTimeOffset>("LinkedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasDefaultValueSql("CURRENT_TIMESTAMP");
+
+                    b.Property<Guid>("OwnerUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("SenderDisplayName")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<long>("TelegramChatId")
+                        .HasColumnType("bigint");
+
+                    b.Property<long>("TelegramUserId")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTimeOffset?>("UnlinkedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("OwnerUserId")
+                        .IsUnique()
+                        .HasDatabaseName("IX_TelegramChatLinks_ActiveOwner")
+                        .HasFilter("\"UnlinkedAt\" IS NULL");
+
+                    b.HasIndex("TelegramChatId")
+                        .IsUnique()
+                        .HasDatabaseName("IX_TelegramChatLinks_ActiveChat")
+                        .HasFilter("\"UnlinkedAt\" IS NULL");
+
+                    b.ToTable("TelegramChatLinks");
+                });
+
+            modelBuilder.Entity("SentinelKnowledgebase.Domain.Entities.TelegramIngestedMessage", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("CaptureId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasDefaultValueSql("CURRENT_TIMESTAMP");
+
+                    b.Property<Guid>("OwnerUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("ProcessingEnqueuedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ProcessingJobId")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<long>("TelegramChatId")
+                        .HasColumnType("bigint");
+
+                    b.Property<long>("TelegramMessageId")
+                        .HasColumnType("bigint");
+
+                    b.Property<long>("TelegramUpdateId")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CaptureId")
+                        .IsUnique();
+
+                    b.HasIndex("OwnerUserId");
+
+                    b.HasIndex("ProcessingEnqueuedAt", "CreatedAt");
+
+                    b.HasIndex("TelegramChatId", "TelegramMessageId")
+                        .IsUnique();
+
+                    b.ToTable("TelegramIngestedMessages");
+                });
+
+            modelBuilder.Entity("SentinelKnowledgebase.Domain.Entities.TelegramIngestionState", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("integer");
+
+                    b.Property<long>("LastProcessedUpdateId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasDefaultValue(0L);
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasDefaultValueSql("CURRENT_TIMESTAMP");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("TelegramIngestionStates");
+                });
+
+            modelBuilder.Entity("SentinelKnowledgebase.Domain.Entities.TelegramLinkCode", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Code")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateTimeOffset?>("ConsumedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasDefaultValueSql("CURRENT_TIMESTAMP");
+
+                    b.Property<DateTimeOffset>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("OwnerUserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Code")
+                        .IsUnique();
+
+                    b.HasIndex("OwnerUserId")
+                        .IsUnique()
+                        .HasDatabaseName("IX_TelegramLinkCodes_ActiveOwner")
+                        .HasFilter("\"ConsumedAt\" IS NULL");
+
+                    b.HasIndex("OwnerUserId", "ExpiresAt");
+
+                    b.ToTable("TelegramLinkCodes");
+                });
+
             modelBuilder.Entity("SentinelKnowledgebase.Infrastructure.Authentication.ApplicationUser", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1251,6 +1405,39 @@ namespace SentinelKnowledgebase.Migrations.Migrations
                 });
 
             modelBuilder.Entity("SentinelKnowledgebase.Domain.Entities.Tag", b =>
+                {
+                    b.HasOne("SentinelKnowledgebase.Infrastructure.Authentication.ApplicationUser", null)
+                        .WithMany()
+                        .HasForeignKey("OwnerUserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("SentinelKnowledgebase.Domain.Entities.TelegramChatLink", b =>
+                {
+                    b.HasOne("SentinelKnowledgebase.Infrastructure.Authentication.ApplicationUser", null)
+                        .WithMany()
+                        .HasForeignKey("OwnerUserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("SentinelKnowledgebase.Domain.Entities.TelegramIngestedMessage", b =>
+                {
+                    b.HasOne("SentinelKnowledgebase.Domain.Entities.RawCapture", null)
+                        .WithOne()
+                        .HasForeignKey("SentinelKnowledgebase.Domain.Entities.TelegramIngestedMessage", "CaptureId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("SentinelKnowledgebase.Infrastructure.Authentication.ApplicationUser", null)
+                        .WithMany()
+                        .HasForeignKey("OwnerUserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("SentinelKnowledgebase.Domain.Entities.TelegramLinkCode", b =>
                 {
                     b.HasOne("SentinelKnowledgebase.Infrastructure.Authentication.ApplicationUser", null)
                         .WithMany()

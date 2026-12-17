@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using System.Collections.Concurrent;
 using SentinelKnowledgebase.Application.DTOs.Auth;
 using SentinelKnowledgebase.Application.Services.Interfaces;
@@ -21,6 +22,7 @@ public class IntegrationTestFixture : IAsyncLifetime
 
     private PostgreSqlContainer _container = null!;
     private WebApplicationFactory<Program> _factory = null!;
+    private long _telegramUpdateSequence = 10000;
     public HttpClient HttpClient = null!;
     
     public async Task InitializeAsync()
@@ -71,7 +73,13 @@ public class IntegrationTestFixture : IAsyncLifetime
                         ["Authentication:JwtSigningKey"] = "integration-tests-signing-key-integration-tests-signing-key",
                         ["Authentication:BootstrapAdminEmail"] = BootstrapAdminEmail,
                         ["Authentication:BootstrapAdminPassword"] = BootstrapAdminPassword,
-                        ["Authentication:BootstrapAdminDisplayName"] = "Integration Admin"
+                        ["Authentication:BootstrapAdminDisplayName"] = "Integration Admin",
+                        ["Telegram:BotToken"] = "test-bot-token",
+                        ["Telegram:PollTimeoutSeconds"] = "1",
+                        ["Telegram:PollLimit"] = "25",
+                        ["Telegram:PollCadenceSeconds"] = "1",
+                        ["Telegram:LinkCodeTtlMinutes"] = "10",
+                        ["Telegram:MaxRawContentLength"] = "8000"
                     });
                 });
 
@@ -90,6 +98,9 @@ public class IntegrationTestFixture : IAsyncLifetime
                     });
 
                     services.AddScoped<IContentProcessor, FakeContentProcessor>();
+                    services.RemoveAll<IHttpClientFactory>();
+                    services.AddSingleton<FakeTelegramApiHttpClientFactory>();
+                    services.AddSingleton<IHttpClientFactory>(sp => sp.GetRequiredService<FakeTelegramApiHttpClientFactory>());
                 });
             });
     }
@@ -172,6 +183,16 @@ public class IntegrationTestFixture : IAsyncLifetime
     public IServiceScope CreateScope()
     {
         return _factory.Services.CreateScope();
+    }
+
+    internal FakeTelegramApiHttpClientFactory GetFakeTelegramApi()
+    {
+        return _factory.Services.GetRequiredService<FakeTelegramApiHttpClientFactory>();
+    }
+
+    internal long ReserveTelegramUpdateIds(int count)
+    {
+        return Interlocked.Add(ref _telegramUpdateSequence, count) - count + 1;
     }
 
     public async Task DisposeAsync()
@@ -269,4 +290,77 @@ internal sealed class FakeContentProcessor : IContentProcessor
                 .ToList()
         });
     }
+}
+
+
+internal sealed class FakeTelegramApiHttpClientFactory : IHttpClientFactory
+{
+    private readonly ConcurrentQueue<FakeTelegramResponse> _responses = new();
+    private readonly ConcurrentQueue<Uri> _requestedUris = new();
+
+    public void Reset()
+    {
+        while (_responses.TryDequeue(out _))
+        {
+        }
+
+        while (_requestedUris.TryDequeue(out _))
+        {
+        }
+    }
+
+    public void EnqueueGetUpdatesResponse(
+        string jsonPayload,
+        System.Net.HttpStatusCode statusCode = System.Net.HttpStatusCode.OK)
+    {
+        _responses.Enqueue(new FakeTelegramResponse(statusCode, jsonPayload));
+    }
+
+    public IReadOnlyList<Uri> GetRequestedUris()
+    {
+        return _requestedUris.ToArray();
+    }
+
+    public HttpClient CreateClient(string name)
+    {
+        return new HttpClient(new QueueMessageHandler(_responses, _requestedUris));
+    }
+
+    private sealed class QueueMessageHandler : HttpMessageHandler
+    {
+        private readonly ConcurrentQueue<FakeTelegramResponse> _responses;
+        private readonly ConcurrentQueue<Uri> _requestedUris;
+
+        public QueueMessageHandler(
+            ConcurrentQueue<FakeTelegramResponse> responses,
+            ConcurrentQueue<Uri> requestedUris)
+        {
+            _responses = responses;
+            _requestedUris = requestedUris;
+        }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (request.RequestUri != null)
+            {
+                _requestedUris.Enqueue(request.RequestUri);
+            }
+
+            if (!_responses.TryDequeue(out var queuedResponse))
+            {
+                queuedResponse = new FakeTelegramResponse(
+                    System.Net.HttpStatusCode.OK,
+                    "{\"ok\":true,\"result\":[]}");
+            }
+
+            var response = new HttpResponseMessage(queuedResponse.StatusCode)
+            {
+                Content = new StringContent(queuedResponse.Payload)
+            };
+
+            return Task.FromResult(response);
+        }
+    }
+
+    private sealed record FakeTelegramResponse(System.Net.HttpStatusCode StatusCode, string Payload);
 }

@@ -30,6 +30,7 @@
     <ProjectReference Include="..\..\src\SentinelKnowledgebase.Domain\SentinelKnowledgebase.Domain.csproj" />
     <ProjectReference Include="..\..\src\SentinelKnowledgebase.Infrastructure\SentinelKnowledgebase.Infrastructure.csproj" />
     <ProjectReference Include="..\..\src\SentinelKnowledgebase.ServerCLI\SentinelKnowledgebase.ServerCLI.csproj" />
+    <ProjectReference Include="..\..\src\SentinelKnowledgebase.Worker\SentinelKnowledgebase.Worker.csproj" />
   </ItemGroup>
 
 </Project>

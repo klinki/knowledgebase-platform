@@ -4,7 +4,8 @@
       <p class="eyebrow">Language Preferences</p>
       <h1>Preserved languages</h1>
       <p class="subtitle">
-        Choose your default language for generated insights and mark languages that should stay in their original form.
+        Choose your default language for generated insights and mark languages that should stay in
+        their original form.
       </p>
     </div>
   </header>
@@ -18,13 +19,15 @@
       <select
         id="default-language"
         [ngModel]="defaultLanguageCode()"
-        (ngModelChange)="setDefaultLanguage($event)">
+        (ngModelChange)="setDefaultLanguage($event)"
+      >
         <option *ngFor="let language of supportedLanguages()" [ngValue]="language.code">
           {{ language.displayName }} ({{ language.code }})
         </option>
       </select>
       <p class="hint">
-        Generated titles, summaries, insights, and action items are translated to this language unless the source language is preserved.
+        Generated titles, summaries, insights, and action items are translated to this language
+        unless the source language is preserved.
       </p>
     </div>
 
@@ -38,7 +41,8 @@
             type="checkbox"
             [checked]="isPreserved(language.code)"
             [disabled]="language.code === defaultLanguageCode()"
-            (change)="togglePreserved(language.code, $any($event.target).checked)">
+            (change)="togglePreserved(language.code, $any($event.target).checked)"
+          />
           <span>{{ language.displayName }}</span>
           <small>{{ language.code }}</small>
         </label>
@@ -51,6 +55,70 @@
       </button>
     </div>
   </div>
+
+  <section class="settings-card telegram-card">
+    <div class="telegram-header">
+      <div>
+        <p class="eyebrow">Messaging Ingestion</p>
+        <h2>Telegram bot</h2>
+      </div>
+      <button
+        class="secondary-btn"
+        (click)="refreshTelegramStatus()"
+        [disabled]="telegramLoading()"
+      >
+        Refresh
+      </button>
+    </div>
+
+    <p class="status error" *ngIf="telegramError()">{{ telegramError() }}</p>
+
+    <ng-container *ngIf="telegramStatus() as telegram">
+      <p *ngIf="telegram.isLinked; else unlinkedState">
+        Linked to chat <strong>{{ telegram.chatDisplayName || telegram.telegramChatId }}</strong>
+        <span *ngIf="telegram.linkedAt">since {{ telegram.linkedAt | date: 'medium' }}</span
+        >.
+      </p>
+
+      <ng-template #unlinkedState>
+        <p>
+          Telegram is not linked. Request a one-time link code and send it to the Sentinel bot in a
+          private chat.
+        </p>
+      </ng-template>
+
+      <div class="telegram-code" *ngIf="telegram.pendingCode as pendingCode">
+        <p>
+          <strong>Link code:</strong> <code>{{ pendingCode.code }}</code>
+        </p>
+        <p class="status error" *ngIf="telegramCodeExpired(); else activeTelegramCode">
+          Link code expired. Issue a new code.
+        </p>
+        <ng-template #activeTelegramCode>
+          <p class="hint">Expires in {{ telegramCodeSecondsRemaining() }}s.</p>
+        </ng-template>
+      </div>
+
+      <div class="actions">
+        <button
+          type="button"
+          class="secondary-btn"
+          (click)="issueTelegramCode()"
+          [disabled]="telegramLoading()"
+        >
+          {{ telegramLoading() ? 'Working...' : 'Issue link code' }}
+        </button>
+        <button
+          type="button"
+          class="danger-btn"
+          (click)="unlinkTelegram()"
+          [disabled]="telegramLoading() || !telegram.isLinked"
+        >
+          Unlink Telegram
+        </button>
+      </div>
+    </ng-container>
+  </section>
 
   <ng-template #loadingState>
     <div class="settings-card loading-state">Loading language preferences...</div>
