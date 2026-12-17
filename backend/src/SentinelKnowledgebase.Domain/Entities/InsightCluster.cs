@@ -33,5 +33,12 @@ public class InsightCluster
 
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 
+    public string? MetadataInputHash { get; set; }
+    public string? MetadataAppliedHash { get; set; }
+    public string MetadataSummariesJson { get; set; } = "[]";
+    public bool MetadataPending { get; set; }
+    public string? MetadataJobId { get; set; }
+    public DateTime? MetadataJobQueuedAt { get; set; }
+
     public List<InsightClusterMembership> Memberships { get; set; } = new();
 }

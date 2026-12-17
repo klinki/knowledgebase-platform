@@ -1,4 +1,8 @@
 using AwesomeAssertions;
+using Hangfire;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Options;
+using SentinelKnowledgebase.Infrastructure.Clustering;
 using Microsoft.Extensions.Logging;
 using NSubstitute;
 using SentinelKnowledgebase.Application.DTOs.Clusters;
@@ -18,6 +22,9 @@ public class InsightClusteringServiceTests
     private readonly IContentProcessor _contentProcessor;
     private readonly ILogger<InsightClusteringService> _logger;
     private readonly InsightClusteringService _service;
+    private readonly IClusteringRepository _clustering = Substitute.For<IClusteringRepository>();
+    private readonly List<InsightCluster> _committedClusters = [];
+    private readonly List<InsightClusterMembership> _committedMemberships = [];
 
     public InsightClusteringServiceTests()
     {
@@ -31,7 +38,24 @@ public class InsightClusteringServiceTests
         _unitOfWork.InsightClusters.Returns(_insightClusterRepository);
         _unitOfWork.SaveChangesAsync().Returns(1);
 
-        _service = new InsightClusteringService(_unitOfWork, _contentProcessor, _logger);
+        _clustering.TryAcquireOwnerLockAsync(Arg.Any<Guid>()).Returns(new NoopLease());
+        _clustering.TryAcquireMetadataLockAsync(Arg.Any<Guid>()).Returns(new NoopLease());
+        _clustering.GetStateAsync(Arg.Any<Guid>()).Returns(new OwnerClusteringState());
+        _clustering.GetSnapshotAsync(Arg.Any<Guid>()).Returns(async call => new ClusteringSnapshot(
+            new OwnerClusteringState { OwnerUserId = call.Arg<Guid>(), RequestedRevision = 1 },
+            await _processedInsightRepository.GetEmbeddingRecordsAsync(call.Arg<Guid>()), [], [], []));
+        _clustering.GetPendingMetadataAsync(Arg.Any<int>()).Returns(Array.Empty<InsightCluster>());
+        _clustering.CommitSnapshotAsync(Arg.Any<ClusteringSnapshot>(), Arg.Any<IReadOnlyList<ClusteringInputNode>>(),
+            Arg.Any<IReadOnlyList<ClusteringNeighbor>>(), Arg.Any<IReadOnlyList<InsightCluster>>(), Arg.Any<int>(), Arg.Any<DateTime>())
+            .Returns(call =>
+            {
+                _committedClusters.AddRange(call.ArgAt<IReadOnlyList<InsightCluster>>(3));
+                _committedMemberships.AddRange(_committedClusters.SelectMany(cluster => cluster.Memberships));
+                return Task.CompletedTask;
+            });
+        _service = new InsightClusteringService(_unitOfWork, _contentProcessor, _logger, _clustering,
+            Substitute.For<IBackgroundJobClient>(), Substitute.For<JobStorage>(), TimeProvider.System,
+            Options.Create(new ClusteringOptions()), new ConfigurationBuilder().Build(), Substitute.For<IMonitoringService>());
     }
 
     [Fact]
@@ -39,8 +63,8 @@ public class InsightClusteringServiceTests
     {
         var ownerUserId = Guid.NewGuid();
         var outlierId = Guid.NewGuid();
-        var addedClusters = new List<InsightCluster>();
-        var addedMemberships = new List<InsightClusterMembership>();
+        var addedClusters = _committedClusters;
+        var addedMemberships = _committedMemberships;
 
         _processedInsightRepository.GetEmbeddingRecordsAsync(ownerUserId).Returns(
         [
@@ -82,7 +106,9 @@ public class InsightClusteringServiceTests
         addedMemberships.Select(membership => membership.ProcessedInsightId).Should().OnlyHaveUniqueItems();
         addedMemberships.Should().NotContain(membership => membership.ProcessedInsightId == outlierId);
         addedClusters.Should().OnlyContain(cluster => cluster.MemberCount == 3);
-        await _unitOfWork.Received(1).SaveChangesAsync();
+        await _clustering.Received(1).CommitSnapshotAsync(Arg.Any<ClusteringSnapshot>(),
+            Arg.Any<IReadOnlyList<ClusteringInputNode>>(), Arg.Any<IReadOnlyList<ClusteringNeighbor>>(),
+            Arg.Any<IReadOnlyList<InsightCluster>>(), Arg.Any<int>(), Arg.Any<DateTime>());
     }
 
     [Fact]
@@ -90,8 +116,8 @@ public class InsightClusteringServiceTests
     {
         var ownerUserId = Guid.NewGuid();
         var centralId = Guid.NewGuid();
-        var addedClusters = new List<InsightCluster>();
-        var addedMemberships = new List<InsightClusterMembership>();
+        var addedClusters = _committedClusters;
+        var addedMemberships = _committedMemberships;
 
         _processedInsightRepository.GetEmbeddingRecordsAsync(ownerUserId).Returns(
         [
@@ -133,7 +159,7 @@ public class InsightClusteringServiceTests
     public async Task RebuildOwnerClustersAsync_ShouldFallbackToLocalKeywords_WhenMetadataGenerationFails()
     {
         var ownerUserId = Guid.NewGuid();
-        var addedClusters = new List<InsightCluster>();
+        var addedClusters = _committedClusters;
 
         _processedInsightRepository.GetEmbeddingRecordsAsync(ownerUserId).Returns(
         [
@@ -155,6 +181,10 @@ public class InsightClusteringServiceTests
             });
 
         await _service.RebuildOwnerClustersAsync(ownerUserId);
+        var candidate = addedClusters.Single();
+        _clustering.GetMetadataCandidateAsync(candidate.Id).Returns(candidate);
+        await _service.GenerateClusterMetadataAsync(candidate.Id, candidate.MetadataInputHash!);
+        await _clustering.Received(1).CompleteMetadataFallbackAsync(candidate.Id, candidate.MetadataInputHash!);
 
         addedClusters.Should().ContainSingle();
         addedClusters[0].Title.Should().NotBeNullOrWhiteSpace();
@@ -247,6 +277,11 @@ public class InsightClusteringServiceTests
                 options.PageSize == 50 &&
                 options.SortField == TopicClusterMemberSortFields.Similarity &&
                 options.SortDirection == SortDirections.Desc));
+    }
+
+    private sealed class NoopLease : IAsyncDisposable
+    {
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
     private static ProcessedInsightEmbeddingRecord CreateRecord(

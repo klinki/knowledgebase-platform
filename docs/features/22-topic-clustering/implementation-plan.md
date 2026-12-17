@@ -99,3 +99,15 @@
 - The isolated worktree branches from `af97c4d` on `master`, ignoring unrelated local changes in the primary worktree.
 - V1 remains read-only: no “apply topic as label” action is included.
 - No extra operational history table is added in v1; Hangfire, logs, and metrics are sufficient.
+
+## Verification — 2026-10-10
+
+The [project functionality review](reviews/2026-10-10-project-functionality-review.md)
+records fresh integration/browser checks and the current clustering behavior.
+
+- [x] Run backend/CLI integration suites and frontend/extension test suites.
+- [x] Verify real-service browser and unpacked-extension flows with deterministic AI responses.
+- [x] Reproduce unchanged-input rebuilding and missed deferred-import catch-up.
+- [x] Avoid repeated full-owner rebuilds and metadata generation for unchanged inputs.
+- [x] Include owners without persisted clusters in deferred-import catch-up.
+- [x] Preserve topic links across unchanged-input rebuilds.

@@ -84,6 +84,7 @@ builder.Services
 
 builder.Services.AddApplication();
 builder.Services.AddInfrastructure(builder.Configuration);
+builder.Services.AddAuthorization();
 builder.Services
     .AddOptions<TelegramIntegrationOptions>()
     .Bind(builder.Configuration.GetSection(TelegramIntegrationOptions.SectionName))

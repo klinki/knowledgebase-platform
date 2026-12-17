@@ -1,11 +1,21 @@
-using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
+using Hangfire;
+using Hangfire.Common;
+using Hangfire.States;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using SentinelKnowledgebase.Application.Hangfire;
+using SentinelKnowledgebase.Application.Services.Clustering;
 using SentinelKnowledgebase.Application.DTOs.Clusters;
 using SentinelKnowledgebase.Application.DTOs.Labels;
 using SentinelKnowledgebase.Application.Services.Interfaces;
 using SentinelKnowledgebase.Domain.Entities;
 using SentinelKnowledgebase.Infrastructure.Repositories;
+using SentinelKnowledgebase.Infrastructure.Clustering;
 
 namespace SentinelKnowledgebase.Application.Services;
 
@@ -17,11 +27,12 @@ public class InsightClusteringService : IInsightClusteringService
     private const int SummarySampleSize = 5;
     private const double SimilarityThreshold = 0.72d;
     private const int DefaultDetailPageSize = 20;
-    private static readonly ConcurrentDictionary<Guid, SemaphoreSlim> OwnerLocks = new();
     private const string DefaultSortField = "memberCount";
     private const string DefaultSortDirection = "desc";
     private const string DefaultDetailSortField = TopicClusterMemberSortFields.Rank;
     private const string DefaultDetailSortDirection = SortDirections.Asc;
+    // The lock may be held briefly by a dispatcher recording this job, or for longer by another run.
+    private static readonly TimeSpan LockBusyRetryDelay = TimeSpan.FromSeconds(15);
     private static readonly HashSet<string> StopWords =
     [
         "about", "after", "before", "between", "could", "from", "have", "into", "just", "like",
@@ -32,103 +43,240 @@ public class InsightClusteringService : IInsightClusteringService
     private readonly IUnitOfWork _unitOfWork;
     private readonly IContentProcessor _contentProcessor;
     private readonly ILogger<InsightClusteringService> _logger;
+    private readonly IClusteringRepository _clustering;
+    private readonly IBackgroundJobClient _jobs;
+    private readonly JobStorage _storage;
+    private readonly TimeProvider _clock;
+    private readonly ClusteringOptions _options;
+    private readonly IConfiguration _configuration;
+    private readonly IMonitoringService _monitoring;
 
     public InsightClusteringService(
         IUnitOfWork unitOfWork,
         IContentProcessor contentProcessor,
-        ILogger<InsightClusteringService> logger)
+        ILogger<InsightClusteringService> logger,
+        IClusteringRepository clustering,
+        IBackgroundJobClient jobs,
+        JobStorage storage,
+        TimeProvider clock,
+        IOptions<ClusteringOptions> options,
+        IConfiguration configuration,
+        IMonitoringService monitoring)
     {
         _unitOfWork = unitOfWork;
         _contentProcessor = contentProcessor;
         _logger = logger;
+        _clustering = clustering;
+        _jobs = jobs;
+        _storage = storage;
+        _clock = clock;
+        _options = options.Value;
+        _configuration = configuration;
+        _monitoring = monitoring;
     }
 
+    // Retained for jobs already serialized by previous releases.
     public async Task RebuildOwnerClustersAsync(Guid ownerUserId)
     {
-        var ownerLock = OwnerLocks.GetOrAdd(ownerUserId, _ => new SemaphoreSlim(1, 1));
-        if (!await ownerLock.WaitAsync(0))
+        var watch = Stopwatch.StartNew();
+        await using var ownerLock = await _clustering.TryAcquireOwnerLockAsync(ownerUserId);
+        if (ownerLock == null)
         {
-            _logger.LogInformation("Cluster rebuild skipped for owner {OwnerUserId} because another rebuild is already running.", ownerUserId);
+            await RetryOwnerUpdateIfPendingAsync(ownerUserId);
+            return;
+        }
+        if (await _clustering.GetStateAsync(ownerUserId) == null)
+            await _clustering.RequestUpdateAsync(ownerUserId, _clock.GetUtcNow().UtcDateTime, false);
+        var snapshot = await _clustering.GetSnapshotAsync(ownerUserId);
+        if (snapshot == null)
+            return;
+
+        var now = _clock.GetUtcNow().UtcDateTime;
+        var force = snapshot.State.AlgorithmVersion != IncrementalTopicGraph.AlgorithmVersion
+            || snapshot.State.ForceFullRebuildRevision > 0;
+        var graph = IncrementalTopicGraph.Update(snapshot.Records, snapshot.Nodes, snapshot.Neighbors, force);
+        var clusters = BuildDesiredClusters(snapshot, graph, now);
+        await _clustering.CommitSnapshotAsync(snapshot, graph.Nodes, graph.Neighbors, clusters,
+            IncrementalTopicGraph.AlgorithmVersion, now);
+        var unchanged = graph.ComparisonCount == 0 && graph.Nodes.Count == snapshot.Nodes.Count
+            && clusters.All(cluster => snapshot.Clusters.Any(old => old.Id == cluster.Id && old.UpdatedAt == cluster.UpdatedAt));
+        var lag = snapshot.State.NextUpdateAt.HasValue
+            ? (now - snapshot.State.NextUpdateAt.Value.AddSeconds(-_options.BatchWindowSeconds)).TotalMilliseconds : 0;
+        _monitoring.RecordClusteringUpdate(graph.ComparisonCount, graph.UsedFullBuild,
+            unchanged ? "unchanged" : "updated", watch.Elapsed.TotalMilliseconds, lag);
+        _logger.LogInformation("Cluster update for owner {OwnerUserId}: {InputCount} inputs, {Comparisons} comparisons, {TopicCount} topics, revision {Revision}.",
+            ownerUserId, graph.Nodes.Count, graph.ComparisonCount, clusters.Count, snapshot.State.RequestedRevision);
+        await DispatchMetadataAsync();
+    }
+
+    private async Task RetryOwnerUpdateIfPendingAsync(Guid ownerUserId)
+    {
+        var state = await _clustering.GetStateAsync(ownerUserId);
+        if (state == null || state.RequestedRevision <= state.CompletedRevision)
+        {
+            _logger.LogInformation("Cluster update already running for owner {OwnerUserId}; no newer revision pending.", ownerUserId);
             return;
         }
 
-        try
+        var retryId = _jobs.Create(Job.FromExpression<IInsightClusteringService>(service => service.RebuildOwnerClustersAsync(ownerUserId)),
+            new ScheduledState(LockBusyRetryDelay));
+        await _clustering.SetPendingJobAsync(ownerUserId, retryId, _clock.GetUtcNow().UtcDateTime);
+        _logger.LogInformation("Cluster update for owner {OwnerUserId} is locked; revision {Revision} rescheduled as job {JobId}.",
+            ownerUserId, state.RequestedRevision, retryId);
+    }
+
+    public async Task<string> RequestOwnerUpdateAsync(Guid ownerUserId, bool forceFull = false)
+    {
+        await _clustering.RequestUpdateAsync(ownerUserId, _clock.GetUtcNow().UtcDateTime, forceFull);
+        return await QueueOwnerAsync(ownerUserId);
+    }
+
+    public async Task DispatchPendingUpdatesAsync()
+    {
+        foreach (var owner in await _clustering.GetDueOwnersAsync(_clock.GetUtcNow().UtcDateTime, _options.DispatchBatchSize))
         {
-            var records = await _unitOfWork.ProcessedInsights.GetEmbeddingRecordsAsync(ownerUserId);
-            if (records.Count < MinimumInsightCount)
-            {
-                await _unitOfWork.InsightClusters.DeleteByOwnerAsync(ownerUserId);
-                await _unitOfWork.SaveChangesAsync();
-                return;
-            }
-
-            var components = BuildClusterComponents(records);
-            if (components.Count == 0)
-            {
-                await _unitOfWork.InsightClusters.DeleteByOwnerAsync(ownerUserId);
-                await _unitOfWork.SaveChangesAsync();
-                return;
-            }
-
-            var now = DateTime.UtcNow;
-            var clusters = new List<InsightCluster>(components.Count);
-            var memberships = new List<InsightClusterMembership>();
-
-            foreach (var component in components)
-            {
-                var rankedMembers = RankMembersByCentroid(component);
-                var metadata = await GenerateMetadataAsync(rankedMembers);
-                var clusterId = Guid.NewGuid();
-
-                clusters.Add(new InsightCluster
-                {
-                    Id = clusterId,
-                    OwnerUserId = ownerUserId,
-                    Title = metadata.Title,
-                    Description = metadata.Description,
-                    KeywordsJson = JsonSerializer.Serialize(metadata.Keywords),
-                    MemberCount = rankedMembers.Count,
-                    RepresentativeProcessedInsightId = rankedMembers[0].Record.Id,
-                    LastComputedAt = now,
-                    CreatedAt = now,
-                    UpdatedAt = now
-                });
-
-                for (var index = 0; index < rankedMembers.Count; index++)
-                {
-                    memberships.Add(new InsightClusterMembership
-                    {
-                        InsightClusterId = clusterId,
-                        ProcessedInsightId = rankedMembers[index].Record.Id,
-                        Rank = index + 1,
-                        SimilarityToCentroid = rankedMembers[index].SimilarityToCentroid,
-                        CreatedAt = now
-                    });
-                }
-            }
-
-            await _unitOfWork.InsightClusters.DeleteByOwnerAsync(ownerUserId);
-            foreach (var cluster in clusters)
-            {
-                await _unitOfWork.InsightClusters.AddAsync(cluster);
-            }
-
-            await _unitOfWork.InsightClusters.AddMembershipsAsync(memberships);
-            await _unitOfWork.SaveChangesAsync();
+            try { await QueueOwnerAsync(owner); }
+            catch (Exception exception) { _logger.LogWarning(exception, "Unable to dispatch cluster update for owner {OwnerUserId}; durable revision retained.", owner); }
         }
-        finally
+        await DispatchMetadataAsync();
+    }
+
+    private async Task<string> QueueOwnerAsync(Guid owner)
+    {
+        await using var ownerLock = await _clustering.TryAcquireOwnerLockAsync(owner);
+        var state = await _clustering.GetStateAsync(owner);
+        if (state?.PendingJobId != null && (ownerLock == null || IsActiveJob(state.PendingJobId, state.JobQueuedAt)))
+            return state.PendingJobId;
+        var jobId = _jobs.Create(Job.FromExpression<IInsightClusteringService>(service => service.RebuildOwnerClustersAsync(owner)),
+            new EnqueuedState(HangfireQueues.Clustering));
+        await _clustering.SetPendingJobAsync(owner, jobId, _clock.GetUtcNow().UtcDateTime);
+        return jobId;
+    }
+
+    private bool IsActiveJob(string? jobId, DateTime? queuedAt)
+    {
+        if (jobId == null || !queuedAt.HasValue
+            || queuedAt.Value.AddSeconds(_options.JobRecoverySeconds) <= _clock.GetUtcNow().UtcDateTime)
+            return false;
+        using var connection = _storage.GetConnection();
+        return connection.GetStateData(jobId)?.Name is "Enqueued" or "Scheduled" or "Processing";
+    }
+
+    // Retained nightly entry point now reconciles inputs, rather than regenerating names by age.
+    public async Task RebuildStaleOwnerClustersAsync()
+    {
+        Guid? cursor = null;
+        while (true)
         {
-            ownerLock.Release();
+            var owners = await _clustering.GetOwnersPageAsync(cursor, _options.DispatchBatchSize);
+            if (owners.Count == 0)
+                break;
+            foreach (var owner in owners)
+            {
+                await using var ownerLock = await _clustering.TryAcquireOwnerLockAsync(owner);
+                if (ownerLock == null)
+                    continue;
+                var state = await _clustering.GetStateAsync(owner);
+                if (state == null)
+                {
+                    await _clustering.RequestUpdateAsync(owner,
+                        _clock.GetUtcNow().UtcDateTime.AddSeconds(_options.BatchWindowSeconds), false);
+                    continue;
+                }
+                if (state.RequestedRevision > state.CompletedRevision)
+                    continue;
+                var snapshot = await _clustering.GetSnapshotAsync(owner);
+                if (snapshot == null)
+                    continue;
+                var fingerprints = snapshot.Nodes.ToDictionary(node => node.ProcessedInsightId, node => node.Fingerprint);
+                if (state.AlgorithmVersion != IncrementalTopicGraph.AlgorithmVersion
+                    || snapshot.Records.Count != fingerprints.Count
+                    || snapshot.Records.Any(record => !fingerprints.TryGetValue(record.Id, out var fingerprint)
+                        || fingerprint != IncrementalTopicGraph.Fingerprint(record)))
+                    await _clustering.RequestUpdateAsync(owner,
+                        _clock.GetUtcNow().UtcDateTime.AddSeconds(_options.BatchWindowSeconds), false);
+            }
+            cursor = owners[^1];
+        }
+        await DispatchPendingUpdatesAsync();
+    }
+
+    private async Task DispatchMetadataAsync()
+    {
+        foreach (var cluster in await _clustering.GetPendingMetadataAsync(_options.DispatchBatchSize))
+        {
+            if (cluster.MetadataInputHash == null)
+                continue;
+            await using var metadataLock = await _clustering.TryAcquireMetadataLockAsync(cluster.Id);
+            if (metadataLock == null || IsActiveJob(cluster.MetadataJobId, cluster.MetadataJobQueuedAt))
+                continue;
+            try
+            {
+                if (cluster.MetadataJobId != null)
+                {
+                    using var connection = _storage.GetConnection();
+                    if (connection.GetStateData(cluster.MetadataJobId)?.Name == "Failed")
+                    {
+                        await _clustering.CompleteMetadataFallbackAsync(cluster.Id, cluster.MetadataInputHash);
+                        _monitoring.RecordClusterMetadata("fallback");
+                        continue;
+                    }
+                }
+                var hash = cluster.MetadataInputHash;
+                var id = _jobs.Create(Job.FromExpression<IInsightClusteringService>(service => service.GenerateClusterMetadataAsync(cluster.Id, hash)),
+                    new EnqueuedState(HangfireQueues.Clustering));
+                await _clustering.SetMetadataJobAsync(cluster.Id, hash, id, _clock.GetUtcNow().UtcDateTime);
+            }
+            catch (Exception exception) { _logger.LogWarning(exception, "Unable to dispatch topic naming for {ClusterId}; pending metadata retained.", cluster.Id); }
         }
     }
 
-    public async Task RebuildStaleOwnerClustersAsync()
+    private List<InsightCluster> BuildDesiredClusters(ClusteringSnapshot snapshot, ClusteringGraphResult graph, DateTime now)
     {
-        var ownerIds = await _unitOfWork.InsightClusters.GetStaleOwnerIdsAsync(DateTime.UtcNow.AddHours(-24), 250);
-        foreach (var ownerId in ownerIds)
+        var matches = TopicIdentityMatcher.Match(graph.Components.Select(component => component.Select(record => record.Id).ToHashSet()).ToList(), snapshot.Clusters);
+        var result = new List<InsightCluster>();
+        for (var index = 0; index < graph.Components.Count; index++)
         {
-            await RebuildOwnerClustersAsync(ownerId);
+            var ranked = RankMembersByCentroid(graph.Components[index].ToHashSet());
+            var summaries = ranked.Take(SummarySampleSize).Select(member => member.Record.Summary)
+                .Where(summary => !string.IsNullOrWhiteSpace(summary)).ToList();
+            var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
+            { promptVersion = 1, model = _configuration["OpenAI:Model"] ?? "gpt-4", summaries }))));
+            var old = matches.GetValueOrDefault(index);
+            var id = old?.Id ?? Guid.NewGuid();
+            var exact = old != null && old.Memberships.Select(member => member.ProcessedInsightId).ToHashSet()
+                .SetEquals(ranked.Select(member => member.Record.Id));
+            var sameRanking = exact && ranked.Select((member, rank) => old!.Memberships.Any(existing =>
+                existing.ProcessedInsightId == member.Record.Id && existing.Rank == rank + 1
+                && existing.SimilarityToCentroid == member.SimilarityToCentroid)).All(value => value);
+            var bootstrapMetadata = old != null && old.MetadataInputHash == null && exact;
+            var keywords = ExtractFallbackKeywords(summaries);
+            var fallbackTitle = keywords.Count > 0 ? string.Join(" / ", keywords.Take(2)) : ranked[0].Record.Title;
+            var appliedHash = bootstrapMetadata ? hash : old?.MetadataAppliedHash;
+            var cluster = new InsightCluster
+            {
+                Id = id, OwnerUserId = snapshot.State.OwnerUserId,
+                Title = old?.Title ?? TrimToLength(fallbackTitle, 60), Description = old?.Description,
+                KeywordsJson = old?.KeywordsJson ?? JsonSerializer.Serialize(keywords.Take(3)),
+                MemberCount = ranked.Count, RepresentativeProcessedInsightId = ranked[0].Record.Id,
+                CreatedAt = old?.CreatedAt ?? now, UpdatedAt = sameRanking ? old!.UpdatedAt : now,
+                LastComputedAt = sameRanking ? old!.LastComputedAt : now,
+                MetadataInputHash = hash, MetadataAppliedHash = appliedHash,
+                MetadataSummariesJson = JsonSerializer.Serialize(summaries), MetadataPending = appliedHash != hash,
+                MetadataJobId = old?.MetadataInputHash == hash ? old.MetadataJobId : null,
+                MetadataJobQueuedAt = old?.MetadataInputHash == hash ? old.MetadataJobQueuedAt : null
+            };
+            cluster.Memberships = ranked.Select((member, rank) => new InsightClusterMembership
+            {
+                InsightClusterId = id, ProcessedInsightId = member.Record.Id, Rank = rank + 1,
+                SimilarityToCentroid = member.SimilarityToCentroid,
+                CreatedAt = old?.Memberships.FirstOrDefault(item => item.ProcessedInsightId == member.Record.Id)?.CreatedAt ?? now
+            }).ToList();
+            result.Add(cluster);
+            if (appliedHash == hash)
+                _monitoring.RecordClusterMetadata("reused");
         }
+        return result;
     }
 
     public async Task<IReadOnlyList<TopicClusterSummaryDto>> GetClusterSummariesAsync(Guid ownerUserId, int take = 5)
@@ -209,139 +357,44 @@ public class InsightClusteringService : IInsightClusteringService
         return cluster == null ? null : MapDetail(cluster);
     }
 
-    private async Task<ClusterMetadata> GenerateMetadataAsync(IReadOnlyList<RankedClusterMember> rankedMembers)
+    public async Task GenerateClusterMetadataAsync(Guid clusterId, string expectedHash)
     {
-        var summaries = rankedMembers
-            .Take(SummarySampleSize)
-            .Select(member => member.Record.Summary)
-            .Where(summary => !string.IsNullOrWhiteSpace(summary))
-            .ToList();
-
-        var fallbackKeywords = ExtractFallbackKeywords(summaries);
-
+        await using var metadataLock = await _clustering.TryAcquireMetadataLockAsync(clusterId);
+        var candidate = await _clustering.GetMetadataCandidateAsync(clusterId);
+        if (metadataLock == null)
+        {
+            if (candidate is { MetadataPending: true } && candidate.MetadataInputHash == expectedHash)
+            {
+                var retryId = _jobs.Create(Job.FromExpression<IInsightClusteringService>(
+                    service => service.GenerateClusterMetadataAsync(clusterId, expectedHash)), new ScheduledState(LockBusyRetryDelay));
+                await _clustering.SetMetadataJobAsync(clusterId, expectedHash, retryId, _clock.GetUtcNow().UtcDateTime);
+            }
+            return;
+        }
+        if (candidate == null || !candidate.MetadataPending || candidate.MetadataInputHash != expectedHash)
+        {
+            _monitoring.RecordClusterMetadata("stale_skipped");
+            return;
+        }
         try
         {
+            var summaries = JsonSerializer.Deserialize<List<string>>(candidate.MetadataSummariesJson) ?? [];
             var generated = await _contentProcessor.GenerateClusterMetadataAsync(summaries);
-            var title = generated.Title.Trim();
-            if (title.Length == 0)
-            {
-                title = string.Join(" / ", fallbackKeywords.Take(2));
-            }
-
-            if (title.Length == 0)
-            {
-                title = rankedMembers[0].Record.Title;
-            }
-
-            return new ClusterMetadata
-            {
-                Title = TrimToLength(title, 60),
-                Description = string.IsNullOrWhiteSpace(generated.Description) ? null : TrimToLength(generated.Description.Trim(), 160),
-                Keywords = generated.Keywords
-                    .Select(keyword => keyword.Trim())
-                    .Where(keyword => keyword.Length > 0)
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
-                    .Take(3)
-                    .DefaultIfEmpty(fallbackKeywords.FirstOrDefault() ?? rankedMembers[0].Record.Title)
-                    .ToList()
-            };
+            var keywords = generated.Keywords.Select(keyword => keyword.Trim()).Where(keyword => keyword.Length > 0)
+                .Distinct(StringComparer.OrdinalIgnoreCase).Take(3).ToList();
+            if (string.IsNullOrWhiteSpace(generated.Title) || keywords.Count == 0)
+                throw new InvalidOperationException("Topic metadata must contain a title and keywords.");
+            var applied = await _clustering.ApplyMetadataAsync(clusterId, expectedHash, TrimToLength(generated.Title.Trim(), 60),
+                string.IsNullOrWhiteSpace(generated.Description) ? null : TrimToLength(generated.Description.Trim(), 160),
+                JsonSerializer.Serialize(keywords), _clock.GetUtcNow().UtcDateTime);
+            _monitoring.RecordClusterMetadata(applied ? "generated" : "stale_skipped");
         }
-        catch (Exception exception)
+        catch (Exception exception) when (exception is InvalidOperationException or JsonException)
         {
-            _logger.LogWarning(exception, "Cluster title generation failed. Falling back to local keyword extraction.");
-            var title = fallbackKeywords.Count > 0
-                ? string.Join(" / ", fallbackKeywords.Take(2))
-                : rankedMembers[0].Record.Title;
-
-            return new ClusterMetadata
-            {
-                Title = TrimToLength(title, 60),
-                Description = null,
-                Keywords = fallbackKeywords.Take(3).ToList()
-            };
+            await _clustering.CompleteMetadataFallbackAsync(clusterId, expectedHash);
+            _monitoring.RecordClusterMetadata("fallback");
+            _logger.LogWarning(exception, "Topic naming for {ClusterId} failed validation; published keyword name retained.", clusterId);
         }
-    }
-
-    private static List<HashSet<ProcessedInsightEmbeddingRecord>> BuildClusterComponents(IReadOnlyList<ProcessedInsightEmbeddingRecord> records)
-    {
-        var neighbors = records.ToDictionary(record => record.Id, _ => new List<(Guid Id, double Similarity)>());
-
-        for (var index = 0; index < records.Count; index++)
-        {
-            var current = new List<(Guid Id, double Similarity)>();
-            for (var candidateIndex = 0; candidateIndex < records.Count; candidateIndex++)
-            {
-                if (index == candidateIndex)
-                {
-                    continue;
-                }
-
-                var similarity = CosineSimilarity(records[index].Embedding, records[candidateIndex].Embedding);
-                if (similarity < SimilarityThreshold)
-                {
-                    continue;
-                }
-
-                current.Add((records[candidateIndex].Id, similarity));
-            }
-
-            neighbors[records[index].Id] = current
-                .OrderByDescending(item => item.Similarity)
-                .ThenBy(item => item.Id)
-                .Take(NeighborLimit)
-                .ToList();
-        }
-
-        var adjacency = records.ToDictionary(record => record.Id, _ => new HashSet<Guid>());
-        foreach (var record in records)
-        {
-            foreach (var neighbor in neighbors[record.Id])
-            {
-                if (neighbors.TryGetValue(neighbor.Id, out var neighborList) &&
-                    neighborList.Any(candidate => candidate.Id == record.Id))
-                {
-                    adjacency[record.Id].Add(neighbor.Id);
-                    adjacency[neighbor.Id].Add(record.Id);
-                }
-            }
-        }
-
-        var recordLookup = records.ToDictionary(record => record.Id);
-        var visited = new HashSet<Guid>();
-        var components = new List<HashSet<ProcessedInsightEmbeddingRecord>>();
-
-        foreach (var record in records)
-        {
-            if (!visited.Add(record.Id))
-            {
-                continue;
-            }
-
-            var component = new HashSet<ProcessedInsightEmbeddingRecord>();
-            var pending = new Stack<Guid>();
-            pending.Push(record.Id);
-
-            while (pending.Count > 0)
-            {
-                var currentId = pending.Pop();
-                component.Add(recordLookup[currentId]);
-
-                foreach (var adjacentId in adjacency[currentId])
-                {
-                    if (visited.Add(adjacentId))
-                    {
-                        pending.Push(adjacentId);
-                    }
-                }
-            }
-
-            if (component.Count >= MinimumClusterSize)
-            {
-                components.Add(component);
-            }
-        }
-
-        return components;
     }
 
     private static List<RankedClusterMember> RankMembersByCentroid(HashSet<ProcessedInsightEmbeddingRecord> component)

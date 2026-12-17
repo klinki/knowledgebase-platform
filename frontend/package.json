@@ -11,7 +11,9 @@
     "prewatch": "npm run generate-build-info",
     "watch": "ng build --watch --configuration development",
     "pretest": "npm run generate-build-info",
-    "test": "ng test"
+    "test": "ng test",
+    "test:e2e": "playwright test",
+    "test:e2e:service": "node ../scripts/run-service-e2e.mjs"
   },
   "private": true,
   "packageManager": "npm@11.9.0",

@@ -214,9 +214,12 @@ public class IntegrationTestCollection : ICollectionFixture<IntegrationTestFixtu
 internal sealed class FakeContentProcessor : IContentProcessor
 {
     private static readonly ConcurrentQueue<string> EmbeddingInputs = new();
+    private static int _metadataCalls;
+    public static int MetadataCalls => Volatile.Read(ref _metadataCalls);
 
     public static void ResetObservations()
     {
+        Interlocked.Exchange(ref _metadataCalls, 0);
         while (EmbeddingInputs.TryDequeue(out _))
         {
         }
@@ -276,6 +279,7 @@ internal sealed class FakeContentProcessor : IContentProcessor
 
     public Task<ClusterMetadata> GenerateClusterMetadataAsync(IReadOnlyCollection<string> summaries)
     {
+        Interlocked.Increment(ref _metadataCalls);
         var firstSummary = summaries.FirstOrDefault()?.Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? "Topic";
         return Task.FromResult(new ClusterMetadata
         {
